@@ -14,10 +14,12 @@
 static constexpr uint32_t kRoutePeriodMs = 50;
 static constexpr uint32_t kPagePeriodMs = 200;
 static constexpr uint32_t kOledPeriodMs = 1000;
-// 250 ms: the log holds 12.5 minutes, enough for the whole route.
-// Set it to 50 to see every route cycle (the turn ramp and the turn pulses), but then
-// the log only holds 2.5 minutes: use it for one test group, not for the whole route.
-static constexpr uint32_t kLogPeriodMs = 250;
+// How often a row goes into run.csv. A test group is short, so it is logged finely; the whole
+// mission takes 10 to 15 minutes and has to fit in the same 1800 rows, so it is logged every
+// 500 ms. Set kLogGroupMs to 50 to see every route cycle (the turn ramp, the turn pulses), but
+// then the log only holds 90 seconds: use that for one turn, not for a whole group.
+static constexpr uint32_t kLogGroupMs = 250;    // a test group
+static constexpr uint32_t kLogWholeMs = 500;    // the whole mission
 static constexpr uint32_t kGpsLogPeriodMs = 1000;   // the GPS gives one position a second
 static constexpr uint32_t kMaxImuAgeMs = 200;
 static constexpr uint32_t kMaxLidarAgeMs = 500;
@@ -44,6 +46,7 @@ static GpsData gpsSnapshot() {
 }
 static bool logThisRun = true;   // chosen on the page before Start
 static int runGroup = 0;         // 0 = the whole route, 1-4 = a test group (Settings.hpp)
+static uint32_t logPeriodMs = kLogWholeMs;   // set at Start, from runGroup
 
 // Reads the IMU in the background, because its calibration wait can take a long time.
 void imuTask(void* parameter) {
@@ -276,6 +279,7 @@ void loop() {
         route.start(in, group.firstStep, group.lastStep, group.facingDeg, newWay);
       }
       logThisRun = web.logWanted();
+      logPeriodMs = runGroup == 0 ? kLogWholeMs : kLogGroupMs;
       if (logThisRun) runLog.clear(runGroup);   // not saving: the last saved log stays
       runStartMs = nowMs;
     }
@@ -289,7 +293,7 @@ void loop() {
       runLog.addStep({static_cast<uint8_t>(endedStep), endedMs, Route::name(endedStep), endedResult});
     }
     rover.setDrive(route.left(), route.right());
-    if (logThisRun && route.running() && nowMs - lastLogMs >= kLogPeriodMs) {
+    if (logThisRun && route.running() && nowMs - lastLogMs >= logPeriodMs) {
       lastLogMs = nowMs;
       addLogRow(in, nowMs - runStartMs);
     }
