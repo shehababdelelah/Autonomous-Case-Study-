@@ -862,18 +862,12 @@ class Route {
   }
 
   // ---- One turn ----
-  // A turn always uses the same total power, kTurnTotal. Only the share changes, and the share
-  // is the curve:
-  //     forward part  drives the rover ahead      inner wheels = forward - turn
-  //     turn part     turns it                    outer wheels = forward + turn
-  // kTurnForward = 0 turns on the spot. Bigger = a longer, rounder curve.
+  // Both sides drive forward, the outer side kTurnDiff faster. A turn to the right drives the
+  // LEFT side faster; a turn to the left drives the right side faster. A turn has no time
+  // limit: it takes as long as the curve needs.
   bool turnFinished(const Input& in, float dt) {
     const float error = wrap180(targetHeading_ - in.headingDeg);   // + = turn right
 
-    if (in.nowMs - turnStartMs_ > kTurnTimeoutMs) {
-      fail("Turn took too long");
-      return false;
-    }
     if (fabsf(error) > kTurnWrongWayDeg) {
       fail("Turn went the wrong way");
       return false;
@@ -882,29 +876,27 @@ class Route {
     // here, so a slow stop would carry it past the target and it would have to come back.
     if (fabsf(error) <= kTurnToleranceDeg) return brake(kTurnBrakePerSec * dt);
 
-    // Easing off. Over the last kTurnSlowDeg the power comes down with the angle that is left,
-    // so the rover arrives slowly and the stop is soft. It never goes under kTurnSlowPart of
-    // the power, or the wheels would be too weak to turn at all.
-    const float ease = max(min(fabsf(error) / kTurnSlowDeg, 1.0f), kTurnSlowPart);
-    const float total = kTurnTotal * ease;
+    // The two sides. No room ahead: the rover must not drive into it, so the inner side goes
+    // backwards and the turn finishes on the spot.
+    const float fast = kTurnSpeed;
+    const float slow = obstacleInFront() ? -kTurnSpeed : kTurnSpeed - kTurnDiff;
 
-    // How much of the power drives forward. Three cases, nothing else.
-    float forward = kTurnForward * ease;
-    if (in.nowMs - turnStartMs_ < kTurnRollMs) forward = total / 2;   // rolling start: the
-                            // widest curve, so the inner wheels only stop and never go backwards
-    if (obstacleInFront()) forward = 0;        // no room ahead: finish the turn on the spot
-
-    // Both parts move in small steps, so the gearbox never gets a kick.
+    // Ramp both sides towards those two numbers, a small step each loop, so the gearbox
+    // never gets a kick. kRightTrim is for driving straight; a turn sets both sides itself.
     const float step = kTurnRampPerSec * dt;
-    const float turn = total - forward;                        // what is left does the turning
-    speed_ = constrain(forward, speed_ - step, speed_ + step);
-    spin_ = constrain(error > 0 ? turn : -turn, spin_ - step, spin_ + step);
+    left_ = constrain(error > 0 ? fast : slow, left_ - step, left_ + step);
+    right_ = constrain(error > 0 ? slow : fast, right_ - step, right_ + step);
 
+    // The braking, the distance and the emergency stop all work on these two, so keep them
+    // in step with the wheels: forward is the average of the two sides, twist is the half
+    // difference between them.
+    speed_ = (left_ + right_) / 2;
+    spin_ = (left_ - right_) / 2;
+
+    // Only the forward part moves the rover along the ground.
     const float metres = kRealSpeedMps * (speed_ / kDriveSpeed) * dt;
     stepM_ += metres;
     totalM_ += metres;
-    left_ = speed_ + spin_;
-    right_ = (speed_ - spin_) * kRightTrim;
     return false;
   }
 

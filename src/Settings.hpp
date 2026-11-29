@@ -72,37 +72,39 @@ constexpr float kPanelRefEndM = 3.0f;           // look for the panel only this 
 constexpr float kWallERefM = 2.5f;              // step 9: measure wall E over this far, then correct
 
 // ---- Turning ----
-// A turn always uses this much power in total. 0.50 is the most the rover accepts: do not change.
-constexpr float kTurnTotal = 0.50f;
-// THE ONE KNOB. How much of that power drives forward; the rest does the turning.
-// Measured on your rover in run 21:  distance to reach 90 deg = 1.98 x forward / (0.50 - forward)
-//   kTurnForward   inner   outer   distance   time    note
-//     0.00         -0.50    0.50   0 m        --      on the spot: stalls on a half battery
-//     0.05         -0.40    0.50   0.22 m     4.8 s   almost a spin
-//     0.10         -0.30    0.50   0.50 m     5.2 s   <-- now
-//     0.15         -0.20    0.50   0.85 m     5.7 s
-//     0.20         -0.10    0.50   1.32 m     6.2 s
-//     0.25          0.00    0.50   1.98 m     7.4 s   safest: the inner wheels only stop
-// Smaller = shorter turn, but the inner wheels push further backwards and the rover can stick.
-// Go one line at a time and stop one line before it sticks.
-constexpr float kTurnForward = 0.25f;
-// The rolling start: for this long the turn runs as the widest curve (inner wheels stopped), so
-// the wheels are already rolling before the curve tightens. Costs about 7 cm per 300 ms. 0 = off.
-constexpr uint32_t kTurnRollMs = 600;
-constexpr float kTurnRampPerSec = 1.25f;        // power rises 1.25 per second: 0 to full in 0.4 s
-// Easing off before the target, so the rover arrives slowly and the stop is soft.
-constexpr float kTurnSlowDeg = 25.0f;           // start easing off this far before the target
-// How far the power may come down while easing off. 1.0 = no easing at all.
-// MEASURED: at 0.6 the wheels get -0.18 / +0.30 and the rover does not turn at all - it froze
-// for 5.6 s. This rover needs almost full power to rotate, so easing off is switched off.
-constexpr float kTurnSlowPart = 1.0f;
+// Both sides drive FORWARD. The outer side runs at kTurnSpeed, the inner side kTurnDiff
+// slower, and that difference is what turns the rover.
+//
+//     outer side = kTurnSpeed
+//     inner side = kTurnSpeed - kTurnDiff        never below 0: both sides stay forward
+//
+constexpr float kTurnSpeed = 0.40f;    // the outer side, the faster one
+constexpr float kTurnDiff = 0.15f;     // THE KNOB: how much slower the inner side is
+constexpr float kTurnRampPerSec = 1.25f;   // both sides rise 1.25 per second: 0 to 0.40 in 0.32 s
+//
+// THE FOUR VALUES TO TEST, one flash each. Change kTurnDiff only; leave kTurnSpeed at 0.40.
+// BIGGER kTurnDiff = a shorter curve AND less time: both get better together.
+// From the measured turn rate of about 23 deg/s for each 1.00 of difference between the sides:
+//
+//   kTurnDiff   inner   radius   ground for 90 deg   room needed   time
+//     0.15      0.25     4.9 m       7.6 m            4.9 m        26 s   <-- start here
+//     0.20      0.20     3.4 m       5.3 m            3.4 m        20 s
+//     0.25      0.15     2.5 m       3.9 m            2.5 m        16 s
+//     0.30      0.10     1.9 m       2.9 m            1.9 m        13 s
+//
+// "room needed" is the clear floor the rover must have ahead of it AND to the side, because a
+// 90 degree turn ends one radius forward and one radius sideways of where it started. Add
+// about 20 cm for the rover's own width. Test on open floor: only the last line fits a corner.
+//
+// These are calculated, not measured. After a test, measure forward between the start mark and
+// the end mark: that distance IS the radius, and every number in the row scales with it.
 // The stop at the end of a turn. Faster than the emergency stop on purpose: the rover is still
 // turning fast when it starts, and a slow stop would carry it past the target.
 constexpr float kTurnBrakePerSec = 2.5f;        // full power to 0 in 0.2 s
 constexpr float kTurnToleranceDeg = 4.0f;       // the turn is finished inside this error
-constexpr uint32_t kTurnTimeoutMs = 12000;      // longer than this means the rover is stuck.
-                                                // MEASURED: step 20 turned 90 deg in 4.2 s, but
-                                                // step 18 on worse ground needed over 7.8 s.
+// There is no time limit on a turn any more: a long curve is allowed to take as long as it
+// needs. The turn still ends by itself on the new heading, and the wrong-way check below still
+// catches a turn going the other way. If the rover ever sticks, press STOP on the page.
 constexpr float kTurnWrongWayDeg = 115.0f;      // error got bigger: wrong direction
 
 // ---- LiDAR directions: 0 = front, 90 = right, 180 = back, 270 = left ----
@@ -345,9 +347,9 @@ static_assert(kLeftPillarMinCm < kLeftPillarCm && kLeftPillarCm < kLeftPillarMax
 static_assert(kSmallPillarSeenCm > kObstacleStopCm + kLidarToFrontCm, "step 15: the obstacle stop would come first");
 static_assert(kBeamStopCm > kObstacleStopCm + kLidarToFrontCm, "the beam check must come before the obstacle stop");
 static_assert(kLastPillarStopCm > kObstacleStopCm + kLidarToFrontCm, "step 24: the obstacle stop would come first");
-static_assert(kTurnTotal <= 0.5f, "0.50 is the most the rover accepts");
-static_assert(kTurnForward < kTurnTotal, "kTurnForward must leave something for the turning");
-static_assert(kTurnSlowDeg > kTurnToleranceDeg, "the easing must start before the turn is finished");
+static_assert(kTurnSpeed <= 0.50f, "0.50 is the most the rover accepts");
+static_assert(kTurnDiff > 0.0f, "with no difference the rover drives straight and never turns");
+static_assert(kTurnDiff <= kTurnSpeed, "the inner side must stay forward: kTurnDiff cannot pass kTurnSpeed");
 static_assert(kEStopRampPerSec > kRampPerSec, "the emergency stop must brake faster than the normal stop");
 static_assert(kObstacleHardStopCm < kObstacleStopCm, "the hard stop must be closer than the normal obstacle stop");
 
