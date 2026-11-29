@@ -30,7 +30,7 @@ constexpr float kRealSpeedMps = 0.27f;          // MEASURE: real speed at kDrive
 constexpr uint32_t kPauseMs = 1000;             // stop time between two steps
 
 // ---- Route distances, in metres ----
-constexpr float kFirstForwardM =  0.80f;         // or 0.98f, see above was 0.90f, only for this test out of the door
+constexpr float kFirstForwardM =  0.10f;         // or 0.98f, see above was 0.90f, only for this test out of the door
 constexpr float kNoLidarForwardM = 0.10f;        // was 0.50f: pillar 1 is right after the turn
 constexpr float kAfterPillarsM = 1.0f;         // MEASURE: your map label says 6.66 m
 constexpr float kCountMaxM = 40.0f;             // stop if the pillars are not found
@@ -79,7 +79,7 @@ constexpr float kWallERefM = 2.5f;              // step 9: measure wall E over t
 //     inner side = kTurnSpeed - kTurnDiff        never below 0: both sides stay forward
 //
 constexpr float kTurnSpeed = 0.40f;    // the outer side, the faster one
-constexpr float kTurnDiff = 0.15f;     // THE KNOB: how much slower the inner side is
+constexpr float kTurnDiff = 0.30f;     // THE KNOB: how much slower the inner side is
 constexpr float kTurnRampPerSec = 1.25f;   // both sides rise 1.25 per second: 0 to 0.40 in 0.32 s
 //
 // THE FOUR VALUES TO TEST, one flash each. Change kTurnDiff only; leave kTurnSpeed at 0.40.
