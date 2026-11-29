@@ -190,8 +190,8 @@ constexpr int kFollowWallMaxCm = 120;           // steps 11, 20, 21: the wall we
 
 // Step 8: along wall E until a pillar on the right, then a little more
 // Step 8 drives beside wall E on the left, at the distance step 6 stopped at.
-constexpr int kEWallNearCm = 60;                // keep wall E between these two
-constexpr int kEWallFarCm = 75;
+constexpr int kEWallNearCm = 50;                // keep wall E between these two
+constexpr int kEWallFarCm = 65;
 constexpr int kEPillarMinCm = 165;              // your measure: about 220
 constexpr int kEPillarMaxCm = 205;
 constexpr float kAlongEMinM = 0.0f;             // look for the pillar only after this far (0 = at once)
