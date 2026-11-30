@@ -54,6 +54,10 @@ button:disabled{background:#8a96a3;cursor:not-allowed}
 <section class="card"><h2>1. Mission</h2>
  <div class="row"><span>Running now</span><span id="way">Nothing</span></div>
  <label class="check"><input type="checkbox" id="newK">Use the new way to wall K</label>
+ <label class="check"><input type="checkbox" id="simple">Simple start</label>
+ <p class="hint"><b>Simple start on:</b> step 1 is the old one, forward out of the door and then
+  90 left. Put the rover down facing the door direction. <b>Off:</b> step 1 looks for the wall
+  of B and turns until it is on the left, from any start direction.</p>
  <p class="hint"><b>Off:</b> at the small pillar turn 90 right, 1.5 m, turn 90 left, drive north
   to wall G, turn 90 right, then along wall K.<br>
   <b>On:</b> at the small pillar turn 45 right, one diagonal to the K building, turn 45 right,
@@ -110,7 +114,7 @@ button:disabled{background:#8a96a3;cursor:not-allowed}
  <label class="check"><input type="checkbox" id="record" checked>Save this run as CSV</label>
  <div class="row" style="margin-top:10px"><span>CSV of this run</span><span id="logging">-</span></div>
  <p class="links"><a href="/log.csv">Run (CSV)</a> &middot; <a href="/steps.csv">Step times (CSV)</a>
-  &middot; <a href="/gps.csv">GPS (CSV)</a></p>
+  &middot; <a href="/turns.csv">Turns (CSV)</a> &middot; <a href="/gps.csv">GPS (CSV)</a></p>
 </section>
 
 <section class="card"><h2>9. Box</h2>
@@ -130,6 +134,7 @@ let canStart=false;
 const groupText=g=>'Steps '+g.first+'-'+g.last+': '+g.name;
 const newWay=()=>$('newGroup').checked?1:0;
 const newK=()=>$('newK').checked?1:0;
+const simple=()=>$('simple').checked?1:0;
 
 async function loadGroups(){
  try{groups=await (await fetch('/api/groups',{cache:'no-store'})).json();}
@@ -138,7 +143,7 @@ async function loadGroups(){
  groups.forEach((g,i)=>{
   const b=document.createElement('button');
   b.className='group';b.textContent=groupText(g);b.disabled=!canStart;
-  b.onclick=()=>fetch('/api/start?log=1&group='+(i+1)+'&new='+newWay(),{method:'POST'});
+  b.onclick=()=>fetch('/api/start?log=1&group='+(i+1)+'&new='+newWay()+'&simple='+simple(),{method:'POST'});
   $('groups').appendChild(b);
  });
 }
@@ -157,7 +162,8 @@ function show(s){
  $('status').className='card '+v[0];say('title',v[1]);say('why',v[2]);say('link','Connected to box');
  canStart=!s.running&&s.roverOk&&s.imuOk&&s.lidarOk;
  $('start').disabled=!canStart;
- $('record').disabled=s.running;$('newGroup').disabled=s.running;$('newK').disabled=s.running;
+ $('record').disabled=s.running;$('newGroup').disabled=s.running;
+ $('newK').disabled=s.running;$('simple').disabled=s.running;
  document.querySelectorAll('.group').forEach(b=>{b.disabled=!canStart;});
  // 1. Missions
  say('way',s.running?(s.newWay?'Running, new way to K':'Running, old way to K'):'Nothing');
@@ -199,7 +205,7 @@ async function poll(){
  catch(e){offline();}
  finally{clearTimeout(timer);setTimeout(poll,500);}
 }
-const startUrl=()=>'/api/start?group=0&new='+newK()+'&log='+($('record').checked?1:0);
+const startUrl=()=>'/api/start?group=0&new='+newK()+'&simple='+simple()+'&log='+($('record').checked?1:0);
 try{$('record').checked=localStorage.getItem('record')!=='0';}catch(e){}
 $('record').onchange=()=>{try{localStorage.setItem('record',$('record').checked?'1':'0');}catch(e){}};
 $('start').onclick=()=>fetch(startUrl(),{method:'POST'});

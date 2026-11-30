@@ -5,8 +5,9 @@
 #include <new>
 
 // Records one row every kLogPeriodMs (main.cpp) of a run, in RAM (no flash writes while driving).
-// Download it at http://192.168.18.1/log.csv after the run, and the time of every step
-// (turns too) at http://192.168.18.1/steps.csv.
+// Download it at http://192.168.18.1/log.csv after the run, the time of every step
+// (turns too) at http://192.168.18.1/steps.csv, and one line per curve turn, with the radius
+// it really drove, at http://192.168.18.1/turns.csv.
 // Start clears it, and a restart of the box loses it.
 class RunLog {
  public:
@@ -36,6 +37,20 @@ class RunLog {
   };
   static constexpr int kMaxSteps = 40;
 
+  // One line of turns.csv: one curve turn, written when it finishes. The radius is not stored,
+  // it is worked out when the file is sent: ground divided by the angle turned through.
+  struct TurnRow {
+    const char* name;     // Route::name()
+    uint32_t ms;          // how long the turn took
+    uint16_t groundCm;    // ground driven during the turn
+    int16_t degX10;       // degrees actually turned x 10
+    uint16_t volts;       // battery volts x 100 at the end of the turn
+    uint8_t step;
+    uint8_t toRight;      // 1 = right, 0 = left
+    int8_t outer, inner;  // the biggest command each side used x 100
+  };
+  static constexpr int kMaxTurns = 40;   // 40 x 20 bytes, under 1 kB
+
   // One line of gps.csv, written once a second while the run is saved.
   struct GpsRow {
     uint32_t ms;          // time since Start
@@ -56,6 +71,7 @@ class RunLog {
   void clear(int group = 0) {
     count_ = 0;
     steps_ = 0;
+    turns_ = 0;
     gpsCount_ = 0;
     group_ = group;
   }
@@ -64,6 +80,11 @@ class RunLog {
     if (!gpsRows_ || gpsCount_ >= kMaxGpsRows) return;
     gpsRows_[gpsCount_] = row;
     gpsCount_ = gpsCount_ + 1;
+  }
+  void addTurn(const TurnRow& turn) {
+    if (turns_ >= kMaxTurns) return;
+    turnRows_[turns_] = turn;
+    turns_ = turns_ + 1;
   }
   void addStep(const StepTime& step) {
     if (steps_ >= kMaxSteps) return;
@@ -111,6 +132,27 @@ class RunLog {
     }
     AsyncWebServerResponse* response = request->beginResponse(200, "text/csv", text);
     response->addHeader("Content-Disposition", fileName("steps"));
+    request->send(response);
+  }
+
+  // turns.csv: one line per curve turn. Small, so it is sent in one piece.
+  void sendTurns(AsyncWebServerRequest* request) {
+    String text = "step,name,direction,degrees,ground_m,radius_m,seconds,outer,inner,volts\n";
+    for (int i = 0; i < turns_; ++i) {
+      const TurnRow& t = turnRows_[i];
+      const float deg = t.degX10 / 10.0f;
+      const float ground = t.groundCm / 100.0f;
+      // The radius the rover really drove, in metres: the arc it covered divided by the angle
+      // it turned through, in radians. This is the number to compare with Settings.hpp.
+      const float radius = deg > 0.0f ? ground / (deg * DEG_TO_RAD) : 0.0f;
+      char line[160];
+      snprintf(line, sizeof(line), "%u,\"%s\",%s,%.1f,%.2f,%.2f,%.1f,%.2f,%.2f,%.2f\n",
+               t.step, t.name, t.toRight ? "R" : "L", deg, ground, radius,
+               t.ms / 1000.0f, t.outer / 100.0f, t.inner / 100.0f, t.volts / 100.0f);
+      text += line;
+    }
+    AsyncWebServerResponse* response = request->beginResponse(200, "text/csv", text);
+    response->addHeader("Content-Disposition", fileName("turns"));
     request->send(response);
   }
 
@@ -206,6 +248,8 @@ class RunLog {
   volatile int gpsCount_ = 0;
   StepTime stepTimes_[kMaxSteps];
   volatile int steps_ = 0;
+  TurnRow turnRows_[kMaxTurns];
+  volatile int turns_ = 0;
   int group_ = 0;
 };
 

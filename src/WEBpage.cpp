@@ -23,6 +23,8 @@ void WEBpage::begin() {
     if (group_ < 0 || group_ > kTestGroupCount) group_ = 0;
     // /api/start?new=1 drives the new way from the small pillar to wall K.
     newWay_ = r->hasParam("new") && r->getParam("new")->value() == "1";
+    // /api/start?simple=1 makes step 1 the old pair: forward out of the door, then turn left.
+    simpleStart_ = r->hasParam("simple") && r->getParam("simple")->value() == "1";
     startPending_ = true;
     r->send(200, "application/json", "{\"ok\":true}");
   });
@@ -48,6 +50,8 @@ void WEBpage::begin() {
     r->send(200, "application/json", "{\"ok\":true}");
   });
   server_.on("/steps.csv", HTTP_GET, [](AsyncWebServerRequest* r) { runLog.sendSteps(r); });
+  // One line per curve turn: how far it turned, the ground it used and the radius it drove.
+  server_.on("/turns.csv", HTTP_GET, [](AsyncWebServerRequest* r) { runLog.sendTurns(r); });
   // The test groups from Settings.hpp, for the buttons on the page.
   server_.on("/api/groups", HTTP_GET, [](AsyncWebServerRequest* r) {
     String json = "[";
@@ -100,6 +104,7 @@ const char* WEBpage::missionStart() {
   logWanted_ = false;     // mission mode saves nothing
   group_ = 0;             // and drives the whole route
   newWay_ = false;        // ...the old, tested way to wall K
+  simpleStart_ = false;   // ...and the new step 1, which looks for the wall itself
   startPending_ = true;
   return "{\"ok\":true,\"text\":\"Mission started. You can leave the Wi-Fi now.\"}";
 }

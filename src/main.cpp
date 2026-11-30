@@ -272,11 +272,12 @@ void loop() {
     if (command == WEBpage::Command::Start && !route.running()) {
       runGroup = web.groupWanted();
       const bool newWay = web.newWayWanted();   // which Start button was pressed
+      const bool simple = web.simpleStartWanted();   // the "Simple start" tick box
       if (runGroup == 0) {
-        route.start(in, Route::FIND_DIRECTION, kLastStep, 0, newWay);   // the whole route
+        route.start(in, Route::FIND_DIRECTION, kLastStep, 0, newWay, simple);   // the whole route
       } else {
         const TestGroup& group = kTestGroups[runGroup - 1];
-        route.start(in, group.firstStep, group.lastStep, group.facingDeg, newWay);
+        route.start(in, group.firstStep, group.lastStep, group.facingDeg, newWay, simple);
       }
       logThisRun = web.logWanted();
       logPeriodMs = runGroup == 0 ? kLogWholeMs : kLogGroupMs;
@@ -291,6 +292,24 @@ void loop() {
     const char* endedResult;
     if (route.takeEndedStep(endedStep, endedMs, endedResult) && logThisRun) {
       runLog.addStep({static_cast<uint8_t>(endedStep), endedMs, Route::name(endedStep), endedResult});
+    }
+    // A curve turn has finished: save it in turns.csv. The battery is read here, because the
+    // route does not know it.
+    uint8_t turnStep;
+    bool turnRight;
+    float turnDeg, turnGroundM, turnOuter, turnInner;
+    uint32_t turnMs;
+    if (route.takeEndedTurn(turnStep, turnRight, turnDeg, turnGroundM, turnMs, turnOuter, turnInner) &&
+        logThisRun) {
+      runLog.addTurn({Route::name(static_cast<Route::Step>(turnStep)),
+                      turnMs,
+                      (uint16_t)lroundf(turnGroundM * 100),
+                      (int16_t)lroundf(turnDeg * 10),
+                      (uint16_t)lroundf(rover.voltage() * 100),
+                      turnStep,
+                      (uint8_t)(turnRight ? 1 : 0),
+                      (int8_t)lroundf(turnOuter * 100),
+                      (int8_t)lroundf(turnInner * 100)});
     }
     rover.setDrive(route.left(), route.right());
     if (logThisRun && route.running() && nowMs - lastLogMs >= logPeriodMs) {

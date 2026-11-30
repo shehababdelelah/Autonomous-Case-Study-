@@ -35,19 +35,39 @@ constexpr uint32_t kPauseMs = 1000;             // stop time between two steps
 // on its left. Then whatever it faces becomes the along-the-wall direction, and the door
 // direction (which every later turn is counted from) is 90 deg to the right of it.
 //
-//   wall on the LEFT    already right     -> step 2
-//   wall BEHIND         turn 90 left      -> step 2
-//   wall in FRONT       turn 90 right     -> step 2
-//   wall on the RIGHT   turn 90 right, and then it is in front: turn 90 right again -> step 2
+//   wall on the LEFT    already right     -> step 2, nothing moves
+//   wall BEHIND         turn 90 LEFT      -> step 2
+//   wall in FRONT       turn 90 RIGHT     -> step 2
+//   wall on the RIGHT   turn 90 LEFT, and then it is BEHIND: turn 90 left again -> step 2
 //
+// A wall on the right is answered with a LEFT turn on purpose. A turn is a forward curve, not a
+// turn on the spot: it reaches one radius forward AND one radius to the turning side. Turning
+// right with the wall on the right would drive the curve straight into it.
+//
+// CONDITION 4, the wall on the right, does NOT work and is switched off. 180 deg needs two
+// turns the same way, and two curve turns the same way always end 2 x radius (3.7 m) to the
+// side. Turning right drives into the wall; turning left leaves the wall about 5 m away, too
+// far for kStartWallMaxCm to see and far too far for step 2 to follow. Nothing in the code can
+// fix that: it is the turn radius. So the rover stops and the page says "Facing the wrong way:
+// turn me around" - put it down facing one of the other three ways instead.
+// Set this to true only to watch the two turns happen; the run will not get past step 2.
+constexpr bool kStartAllowTurnAround = false;
 constexpr int kStartWallMaxCm = 200;            // a wall closer than this counts as "there"
-constexpr int kStartTurnRoomCm = 110;           // a turn needs this much clear floor in front
+constexpr uint32_t kStartLookMs = 500;          // the same answer this long before the rover acts
+// Room one 90 deg curve needs, ahead and to the turning side. It is the turn radius plus a
+// margin:   radius = 1.12 x (outer + inner) / (outer - inner)   metres
+// At kTurnSpeed 0.40 and kTurnDiff 0.30 the radius is 1.87 m, so 220 cm leaves about 30 cm.
+// CHANGE THIS WHENEVER YOU CHANGE kTurnDiff: a wider curve needs more room, a tighter one less.
+constexpr int kStartTurnRoomCm = 220;
 constexpr float kStartBackSpeed = 0.15f;        // half speed, backwards, to make that room
-constexpr float kStartBackMaxM = 1.20f;         // never roll back further than this
+constexpr float kStartBackMaxM = 1.50f;         // never roll back further than this
 constexpr int kStartBackClearCm = 60;           // something this close behind: do not roll back
-constexpr int kStartMaxTurns = 2;               // more than two 90 deg turns means it is lost
+constexpr int kStartMaxTurns = 3;               // more than three 90 deg turns means it is lost
 
 // ---- Route distances, in metres ----
+// Only the "Simple start" tick box uses this: the old step 1 drove this far out of the door
+// before turning 90 left. The new step 1 does not drive at all.
+constexpr float kFirstForwardM = 0.10f;
 constexpr float kBeforePillarsM = 1.50f;        // step 2 drives this far before it counts anything
 constexpr float kCountMaxM = 40.0f;             // stop if the pillars are not found
 constexpr float kToEndMinM = 20.0f;             // MEASURE: right turn to wall E, minus 3 m (0 = off).
@@ -132,6 +152,8 @@ constexpr float kTurnWrongWayDeg = 115.0f;      // error got bigger: wrong direc
 // metres of normal driving. This rover cannot rotate on the spot at low power, so an align
 // turn would only make it stick.
 constexpr bool kUseStartPanel = true;           // false = the step drives off at once, as before
+constexpr float kPanelLeadM = 0.50f;            // drive this far FIRST, so the panel is beside
+                                                // the rover before it stands still to measure it
 constexpr int kStartPanelMinCm = 100;           // the panel must be at least this far away
 constexpr int kStartPanelMaxCm = 150;           // ...and at most this far
 constexpr float kStartPanelMaxDeg = 10.0f;      // and the rover this parallel to it. THE RISKY
@@ -319,7 +341,7 @@ constexpr float kAfterSmallPillarM = 1.50f;     // step 14, old way (your measur
 // Old way: turn 90 right, 1.5 m, turn 90 left, drive north to wall G, turn 90 right, along K.
 // New way: turn kNewWayDeg right, drive one diagonal until the wall of the K building is in
 // front, turn kNewWayDeg right again, then straight on to the step along wall K. Steps 16 and
-// 19 are not used.
+// 17 are not used.
 // Your plan: 10 m north from the small pillar, so at 45 degrees the diagonal is 14.1 m and the
 // rover meets the wall about 10 m further east, which is in front of the K building.
 constexpr float kNewWayDeg = 45.0f;             // both turns of the new way
@@ -387,8 +409,9 @@ static_assert(kTurnDiff <= kTurnSpeed, "the inner side must stay forward: kTurnD
 static_assert(kEStopRampPerSec > kRampPerSec, "the emergency stop must brake faster than the normal stop");
 static_assert(kObstacleHardStopCm < kObstacleStopCm, "the hard stop must be closer than the normal obstacle stop");
 static_assert(kStartPanelMinCm < kStartPanelMaxCm, "the panel band is the wrong way round");
+static_assert(kPanelLeadM > 0.0f, "the lead drive must move the rover, or it measures nothing new");
 static_assert(kStartPanelGiveUpMs > kStartPanelHoldMs, "the rover needs time to hold the panel");
 static_assert(kStartTurnRoomCm > kObstacleStopCm + kLidarToFrontCm, "the obstacle stop would fire before the turn");
-static_assert(kStartWallMaxCm >= kStartTurnRoomCm, "a wall in front must be seen before it is too close");
+static_assert(kStartBackClearCm < kStartTurnRoomCm, "the back check must be closer than the turn room");
 static_assert(kStartBackSpeed <= kDriveSpeed, "rolling back must not be faster than driving");
 

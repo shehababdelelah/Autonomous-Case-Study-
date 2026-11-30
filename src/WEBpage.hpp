@@ -36,6 +36,7 @@ class WEBpage {
   int groupWanted() const { return group_; }      // 0 = the whole route, 1-4 = a test group
   bool gpsWanted() const { return gpsOn_; }       // the GPS On / Off button
   bool newWayWanted() const { return newWay_; }   // the Start button that was pressed
+  bool simpleStartWanted() const { return simpleStart_; }   // the "Simple start" tick box
 
  private:
  String statusJson();
@@ -49,4 +50,5 @@ class WEBpage {
   volatile int group_ = 0;
   volatile bool gpsOn_ = false;
   volatile bool newWay_ = false;
+  volatile bool simpleStart_ = false;
 };

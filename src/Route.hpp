@@ -86,7 +86,7 @@ class Route {
   // Steps 11 and 12 do several things one after the other. Each one is a phase: it has its own
   // target heading, its own start time and its own start distance. The page shows which one runs.
   enum Phase : uint8_t { P_DRIVE, P_WATCH, P_SIDESTEP, P_TURN_BACK, P_SETTLE, P_PILLAR, P_ALIGN,
-                         P_LOOK, P_BACK, P_SPIN };
+                         P_LOOK, P_BACK, P_SPIN, P_LEAD };
 
 
   struct Input {
@@ -104,9 +104,13 @@ class Route {
   // Every turn is counted from the door direction, so the turns stay right in a test group.
   // newWay = false: the old way from the small pillar to wall K (two 90 degree turns and a
   // drive north). newWay = true: one diagonal, see kNewWayDeg in Settings.hpp.
+  // simpleStart = true: step 1 is the old pair of steps, forward out of the door and then a
+  // turn 90 left, with no looking for the wall. The rover must then be put down facing the
+  // door direction, exactly as it had to be before.
   void start(const Input& in, int firstStep = FIND_DIRECTION, int lastStep = kLastStep,
-             float facingDeg = 0, bool newWay = false) {
+             float facingDeg = 0, bool newWay = false, bool simpleStart = false) {
     newWay_ = newWay;
+    simpleStart_ = simpleStart;
     startHeading_ = wrap360(in.headingDeg - facingDeg);
     targetHeading_ = in.headingDeg;
     lastStep_ = lastStep;
@@ -114,7 +118,7 @@ class Route {
     speed_ = pull_ = totalM_ = 0;
     beamDone_ = false;
     iWallDoorDeg_ = -1000;
-    blocked_ = pausing_ = stepEnded_ = hardStop_ = lifted_ = false;
+    blocked_ = pausing_ = stepEnded_ = hardStop_ = lifted_ = turnEnded_ = false;
     lastMs_ = in.nowMs;
     enterStep(static_cast<Step>(firstStep), in.nowMs);
     note_ = "Driving";
@@ -147,21 +151,40 @@ class Route {
 
     switch (step_) {
       case FIND_DIRECTION: {   // find the wall of B and turn until it is on the LEFT
+        // "Simple start" on the page: the old steps 1 and 2, in this one step. Forward out of
+        // the door, then turn 90 left. No LiDAR, no looking: the rover has to be put down
+        // facing the door direction. The step number does not change, only what it does.
+        if (simpleStart_) {
+          if (phase_ == P_SPIN) {
+            if (turnFinished(in, dt)) finishStep(in.nowMs);
+          } else {
+            driveStraight(in, dt);
+            if (reached(kFirstForwardM)) {
+              note_ = "Turning left";
+              startPhase(P_SPIN, in.nowMs, wrap360(startHeading_ - 90.0f));
+            }
+          }
+          break;
+        }
+
         // The rover may be put down facing any of the four ways. Nothing here trusts the
         // compass: only where the wall is. Step 1 needs the wall on the left, so:
         //
-        //   wall LEFT    already right            -> finished
-        //   wall BEHIND  turn 90 left             -> the wall is then on the left
-        //   wall FRONT   turn 90 right            -> the wall is then on the left
-        //   wall RIGHT   turn 90 right            -> the wall is then in FRONT, and the line
-        //                                           above turns right once more. Two turns, but
-        //                                           only one rule is written for it.
+        //   wall LEFT    already right     -> finished, nothing moves
+        //   wall BEHIND  turn 90 LEFT      -> the wall is then on the left
+        //   wall FRONT   turn 90 RIGHT     -> the wall is then on the left
+        //   wall RIGHT   turn 90 LEFT      -> the wall is then BEHIND, and the line above
+        //                                    turns left once more. Two turns, and BOTH curve
+        //                                    AWAY from the wall.
         //
-        // Every turn is a forward curve, so there must be room ahead before one starts. If
-        // there is not, the rover rolls back first (P_BACK) and then looks again.
+        // A turn is a forward curve, not a turn on the spot: it reaches one radius forward AND
+        // one radius to the turning side. That is why a wall on the right is answered with a
+        // LEFT turn, and why kStartTurnRoomCm must be as big as the radius. Without the room,
+        // the rover rolls back first (P_BACK) and then looks again.
         switch (phase_) {
           case P_SPIN:                                   // turning to the heading P_LOOK chose
             if (turnFinished(in, dt)) {
+              backDone_ = false;                         // a new place: rolling back is allowed again
               note_ = "Looking for the wall";
               startPhase(P_LOOK, in.nowMs, in.headingDeg);
             }
@@ -169,6 +192,7 @@ class Route {
 
           case P_BACK:                                   // making room in front for the turn
             if (backOff(in, dt)) {
+              backDone_ = true;                          // rolling back has been tried here
               note_ = "Looking for the wall";
               startPhase(P_LOOK, in.nowMs, in.headingDeg);
             }
@@ -179,38 +203,62 @@ class Route {
 
             if (found_ > kStartMaxTurns) { fail("Wall never came to the left"); break; }
 
+            // Where is the wall? 1 = left, 2 = behind, 3 = front, 4 = right, 0 = nowhere. The
+            // answer has to stay the same for kStartLookMs before the rover acts on it: this is
+            // the one reading that sets startHeading_, and every later turn in the route is
+            // counted from that, so one bad LiDAR frame here would put the whole mission out.
+            const uint8_t saw = wallAt(270, kStartWallMaxCm) ? 1 :
+                                wallAt(180, kStartWallMaxCm) ? 2 :
+                                wallAt(0, kStartWallMaxCm) ? 3 :
+                                wallAt(90, kStartWallMaxCm) ? 4 : 0;
+            if (saw != lookSaw_) { lookSaw_ = saw; holdSinceMs_ = in.nowMs; }
+            if (in.nowMs - holdSinceMs_ < kStartLookMs) {
+              note_ = saw == 0 ? "Looking: no wall yet" : "Looking: checking the wall";
+              break;
+            }
+            if (saw == 0) { fail("No wall found at the start"); break; }
+
             // Condition 1: the wall is already on the left. Whatever the rover faces now IS the
             // along-the-wall direction, so the door direction is 90 deg to the right of it.
             // Every later turn is counted from that, so it is set here and nowhere else.
-            if (wallAt(270, kStartWallMaxCm)) {
+            if (saw == 1) {
               startHeading_ = wrap360(in.headingDeg + 90.0f);
               note_ = "Wall on the left: ready";
               finishStep(in.nowMs);
               break;
             }
 
-            // Which way to turn. Behind means left; in front and on the right both mean right.
-            const bool behind = wallAt(180, kStartWallMaxCm);
-            const bool ahead = wallAt(0, kStartWallMaxCm);
-            const bool beside = wallAt(90, kStartWallMaxCm);
-            if (!behind && !ahead && !beside) { fail("No wall found at the start"); break; }
+            // Condition 4: the wall is on the right, so the rover faces the opposite way and
+            // needs 180 deg. Two turns the same way is the only way to get 180 deg out of a
+            // curve, and that always ends 2 x radius (3.7 m) to the side: turning right drives
+            // into the wall, turning left leaves the wall too far away to follow. Neither
+            // works, so by default the rover says so instead of trying. See Settings.hpp.
+            if (saw == 4 && !kStartAllowTurnAround) {
+              fail("Facing the wrong way: turn me around");
+              break;
+            }
 
-            // Room to turn? A curve turn drives forward, so it must not start nose to the wall.
+            // Only a wall in FRONT is answered with a right turn. Behind and right both turn
+            // left, which is away from the wall in both cases.
+            const bool toRight = saw == 3;
+
+            // Room for the curve: one radius ahead, and one radius on the side it sweeps into.
             const int frontCm = frontMinCm(kFrontConeDeg);
-            if (frontCm > 0 && frontCm < kStartTurnRoomCm) {
+            const int sideCm = sideMinCm(toRight ? 90 : 270, kFrontConeDeg, kLidarMinCm, kStartTurnRoomCm);
+            const bool noFront = frontCm > 0 && frontCm < kStartTurnRoomCm;
+            if (noFront || sideCm > 0) {
+              if (sideCm > 0) { fail("No room to turn: the side is blocked"); break; }
+              if (backDone_) { fail("No room to turn, even after rolling back"); break; }
               note_ = "Too close: rolling back";
               startPhase(P_BACK, in.nowMs, in.headingDeg);
               break;
             }
 
             ++found_;                                    // one more turn used up
-            if (behind) {
-              note_ = "Wall behind: turning left";
-              startPhase(P_SPIN, in.nowMs, wrap360(in.headingDeg - 90.0f));
-            } else {
-              note_ = ahead ? "Wall in front: turning right" : "Wall right: turning right";
-              startPhase(P_SPIN, in.nowMs, wrap360(in.headingDeg + 90.0f));
-            }
+            lookSaw_ = 0;                                // look again from the new direction
+            note_ = saw == 2 ? "Wall behind: turning left" :
+                    saw == 3 ? "Wall in front: turning right" : "Wall right: turning left";
+            startPhase(P_SPIN, in.nowMs, wrap360(in.headingDeg + (toRight ? 90.0f : -90.0f)));
             break;
           }
         }
@@ -239,8 +287,18 @@ class Route {
         break;
 
       case DRIVE_TO_END:
-        // Two parts. First the rover stands still and lines up on the panel on its right. Then
+        // Three parts. First kPanelLeadM of driving, which carries the rover far enough along
+        // for the panel to be beside it. Then it stands still and lines up on that panel. Then
         // it drives to wall E, which is everything below and is unchanged.
+        if (phase_ == P_LEAD) {
+          driveStraight(in, dt);
+          if (reached(kPanelLeadM)) {
+            note_ = "Looking at the panel";
+            holdSinceMs_ = in.nowMs;   // the hold starts here, not when the step began
+            startPhase(P_ALIGN, in.nowMs, targetHeading_);
+          }
+          break;
+        }
         if (phase_ == P_ALIGN) {
           float panelCm = 0, panelDeg = 0;
           const bool seen = panelRight(panelCm, panelDeg);
@@ -590,6 +648,7 @@ class Route {
   float lastResetDeg() const { return lastResetDeg_; }   // last change of the door direction
   float pitchDeg() const { return pitchDeg_; }           // newest IMU pitch, for the CSV
   bool newWay() const { return newWay_; }   // which way to wall K this run uses
+  bool simpleStart() const { return simpleStart_; }   // step 1: the old pair, not the new look
   int pillars() const { return pillars_; }
   int walls() const { return walls_; }
   int panels() const { return panels_; }
@@ -605,6 +664,20 @@ class Route {
     step = endedStep_;
     ms = endedMs_;
     result = endedResult_;
+    return true;
+  }
+  // The curve turn that just finished, for turns.csv. False when there is nothing new.
+  bool takeEndedTurn(uint8_t& step, bool& toRight, float& deg, float& groundM,
+                     uint32_t& ms, float& outer, float& inner) {
+    if (!turnEnded_) return false;
+    turnEnded_ = false;
+    step = turnStep_;
+    toRight = turnRight_;
+    deg = turnDeg_;
+    groundM = turnM_;
+    ms = turnMs_;
+    outer = turnOuter_;
+    inner = turnInner_;
     return true;
   }
   // How many LiDAR directions see a pillar or a wall right now (for the run log).
@@ -991,9 +1064,22 @@ class Route {
       fail("Turn went the wrong way");
       return false;
     }
+    // The first loop of this turn: remember where it started, so turns.csv can say how far
+    // it turned, how much ground it used, and which way it went.
+    if (turnFromDeg_ < -500) {
+      turnFromDeg_ = in.headingDeg;
+      turnFromM_ = totalM_;
+      turnRight_ = error > 0;
+      turnOuter_ = turnInner_ = 0;
+    }
+
     // On the new direction. The stop has its own rate: the rover turns fast right up to
     // here, so a slow stop would carry it past the target and it would have to come back.
-    if (fabsf(error) <= kTurnToleranceDeg) return brake(kTurnBrakePerSec * dt);
+    if (fabsf(error) <= kTurnToleranceDeg) {
+      const bool stopped = brake(kTurnBrakePerSec * dt);
+      if (stopped) noteTurnEnd(in);
+      return stopped;
+    }
 
     // The two sides. No room ahead: the rover must not drive into it, so the inner side goes
     // backwards and the turn finishes on the spot.
@@ -1012,6 +1098,13 @@ class Route {
     speed_ = (left_ + right_) / 2;
     spin_ = (left_ - right_) / 2;
 
+    // The biggest command each side used in this turn, for turns.csv. The sign is kept, so a
+    // turn that had to finish on the spot shows its inner side as a negative number.
+    const float outer = turnRight_ ? left_ : right_;
+    const float inner = turnRight_ ? right_ : left_;
+    if (fabsf(outer) > fabsf(turnOuter_)) turnOuter_ = outer;
+    if (fabsf(inner) > fabsf(turnInner_)) turnInner_ = inner;
+
     // Only the forward part moves the rover along the ground.
     const float metres = kRealSpeedMps * (speed_ / kDriveSpeed) * dt;
     stepM_ += metres;
@@ -1027,6 +1120,7 @@ class Route {
     phaseM_ = stepM_;
     phaseMs_ = nowMs;
     turnStartMs_ = nowMs;
+    turnFromDeg_ = -1000;   // a new phase: the next turn is measured from its own start
     targetHeading_ = targetDeg;
     headingBadSinceMs_ = nowMs;   // a new direction on purpose is not "lost the straight line"
     spin_ = 0;              // every turn starts from standing still
@@ -1072,6 +1166,20 @@ class Route {
     }
   }
 
+  // Remembers the turn that just finished, for takeEndedTurn() and turns.csv.
+  void noteTurnEnd(const Input& in) {
+    if (turnFromDeg_ < -500) return;                      // no turn was running
+    const float turned = fabsf(wrap180(in.headingDeg - turnFromDeg_));
+    const float groundM = totalM_ - turnFromM_;
+    turnFromDeg_ = -1000;                                 // this turn is finished
+    if (turned < kTurnToleranceDeg) return;               // it barely moved: not worth a row
+    turnStep_ = step_;
+    turnDeg_ = turned;
+    turnM_ = groundM;
+    turnMs_ = in.nowMs - turnStartMs_;
+    turnEnded_ = true;
+  }
+
   // Remembers the step that just ended, for takeEndedStep().
   void noteStepEnd(uint32_t nowMs, const char* result) {
     endedStep_ = step_;
@@ -1106,10 +1214,13 @@ class Route {
     goneSinceMs_ = 0;
     holdSinceMs_ = nowMs;
     holdCm_ = 0;
+    lookSaw_ = 0;
+    backDone_ = false;
     phase_ = P_DRIVE;
     phaseM_ = 0;
     phaseMs_ = nowMs;
     turnStartMs_ = nowMs;
+    turnFromDeg_ = -1000;   // a new step: the next turn is measured from its own start
     detourM_ = 0;
     note_ = "Driving";
     settleHeading_ = -1000;
@@ -1123,8 +1234,9 @@ class Route {
     smallFilter_.reset(nowMs);
 
     // Turns: the new direction, counted from startHeading_ (the way the rover faced at the door).
-    // Step 1 has no target yet: it stands still and looks for the wall first.
-    if (next == FIND_DIRECTION) phase_ = P_LOOK;
+    // Step 1 has no target yet: it stands still and looks for the wall first. With the
+    // simple start it keeps P_DRIVE and just drives out of the door instead.
+    if (next == FIND_DIRECTION && !simpleStart_) phase_ = P_LOOK;
     // Steps 10-12 drive straight in the door direction, so the wall following of step 9
     // cannot leave a crooked heading behind.
     if (next == FIND_PANEL || next == TO_RAMP || next == CROSS_RAMP) targetHeading_ = startHeading_;
@@ -1135,8 +1247,8 @@ class Route {
     if (next == TURN_RIGHT || next == TURN_LEFT_AT_E) {
       targetHeading_ = startHeading_;                       // the same way as at the door
     }
-    // Step 4 does not drive off at once: it first stands still and lines up on the panel.
-    if (next == DRIVE_TO_END && kUseStartPanel) phase_ = P_ALIGN;
+    // Step 4 drives kPanelLeadM first, then stands still and lines up on the panel.
+    if (next == DRIVE_TO_END && kUseStartPanel) phase_ = P_LEAD;
     if (next == TURN_LEFT_TO_G) {
       targetHeading_ = newWay_ ? wrap360(startHeading_ + 90.0f) : startHeading_;
     }
@@ -1175,6 +1287,16 @@ class Route {
   bool stepEnded_ = false;
   bool hardStop_ = false;    // STOP pressed again while braking: cut the power at once
   bool newWay_ = false;      // the diagonal from the small pillar to wall K
+  bool simpleStart_ = false; // step 1 is the old forward-then-turn-left pair
+  // One curve turn, measured while it runs, for turns.csv.
+  float turnFromDeg_ = -1000;   // heading when this turn began, -1000 = no turn running
+  float turnFromM_ = 0;         // totalM_ when it began
+  float turnOuter_ = 0, turnInner_ = 0;   // the biggest command each side used
+  bool turnRight_ = false;      // which way this turn went
+  bool turnEnded_ = false;      // a finished turn is waiting to be written
+  uint8_t turnStep_ = 0;        // and these are its numbers
+  float turnDeg_ = 0, turnM_ = 0;
+  uint32_t turnMs_ = 0;
   bool lifted_ = false;      // the rover is off the ground, in somebody's hands
   bool onRamp_ = false;      // step 11: the nose has tilted, the rover is on the ramp
   float flatPitchDeg_ = 0;   // the pitch on the flat ground before the ramp
@@ -1200,6 +1322,8 @@ class Route {
   // Steps 10 to 17
   bool beamDone_ = false;    // the beam is behind the rover: it is never looked for again
   bool watchGone_ = false;   // the thing in front went away by itself
+  uint8_t lookSaw_ = 0;      // step 1: where the wall was in the last look (1 L, 2 B, 3 F, 4 R)
+  bool backDone_ = false;    // step 1: the rover has already rolled back where it stands
   uint8_t phase_ = P_DRIVE;  // which part of step 11 or 12 runs now
   float phaseM_ = 0;         // step metres when this phase began
   float detourM_ = 0;        // sideways metres driven around the beam
