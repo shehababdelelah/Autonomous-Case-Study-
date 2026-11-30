@@ -85,7 +85,7 @@ class Route {
 
   // Steps 12 and 13 do several things one after the other. Each one is a phase: it has its own
   // target heading, its own start time and its own start distance. The page shows which one runs.
-  enum Phase : uint8_t { P_DRIVE, P_WATCH, P_SIDESTEP, P_TURN_BACK, P_SETTLE, P_PILLAR };
+  enum Phase : uint8_t { P_DRIVE, P_WATCH, P_SIDESTEP, P_TURN_BACK, P_SETTLE, P_PILLAR, P_ALIGN };
 
 
   struct Input {
@@ -172,6 +172,35 @@ class Route {
         break;
 
       case DRIVE_TO_END:
+        // Two parts. First the rover stands still and lines up on the panel on its right. Then
+        // it drives to wall E, which is everything below and is unchanged.
+        if (phase_ == P_ALIGN) {
+          float panelCm = 0, panelDeg = 0;
+          const bool seen = panelRight(panelCm, panelDeg);
+          const bool good = seen && panelCm >= kStartPanelMinCm && panelCm <= kStartPanelMaxCm &&
+                            fabsf(panelDeg) <= kStartPanelMaxDeg;
+
+          // Why it is not good yet, so the page says what to move.
+          if (!seen) note_ = "No panel on the right";
+          else if (panelCm < kStartPanelMinCm) note_ = "Panel too close";
+          else if (panelCm > kStartPanelMaxCm) note_ = "Panel too far";
+          else if (!good) note_ = "Not parallel to the panel";
+          else note_ = "Panel OK, holding still";
+
+          if (!good) {
+            holdSinceMs_ = in.nowMs;   // one bad reading and the hold time starts again
+            if (in.nowMs - phaseMs_ >= kStartPanelGiveUpMs) fail("Not lined up on the panel");
+          } else if (in.nowMs - holdSinceMs_ >= kStartPanelHoldMs) {
+            // Held long enough, so the reading is believed. The panel runs along the way to
+            // wall E, so its direction IS the door direction. Correcting that is better than
+            // turning on the spot: driveStraight below steers the rover onto the corrected
+            // line over the first metres, which the gearboxes like far better.
+            resetDoorDirection(wrap360(in.headingDeg + panelDeg), kStartPanelMaxDeg);
+            note_ = "Driving to wall E";
+            startPhase(P_DRIVE, in.nowMs, startHeading_);
+          }
+          break;   // the wheels are left at 0: nothing moves in this phase
+        }
         driveStraight(in, dt);
         if (panelFilter_.update(panelOnRight(), in.nowMs)) ++panels_;   // for the page only
         if (kUsePanelRef && !refDone_) {
@@ -642,6 +671,22 @@ class Route {
     targetHeading_ = wrap360(wallHeading - steer);   // - = to the left, toward the wall
   }
 
+  // ---- Step 5: the panel on the right, measured while standing still ----
+  // Two rays, kWallRayDeg in front of and behind the right side: exactly how the wall on the
+  // left is measured, mirrored. If the two distances are the same, the rover is parallel to the
+  // panel. cm comes back as the distance to it, angleDeg as how far the nose points away from
+  // it (+ = the nose is turned to the left of the panel). false = no clear panel there.
+  bool panelRight(float& cm, float& angleDeg) const {
+    const float front = rayCm(90 - kWallRayDeg, kStartPanelMaxCm + 100);
+    const float back = rayCm(90 + kWallRayDeg, kStartPanelMaxCm + 100);
+    if (front <= 0 || back <= 0) return false;
+    const float ray = kWallRayDeg * DEG_TO_RAD;
+    const float angle = atanf((front - back) / ((front + back) * tanf(ray)));
+    angleDeg = angle * RAD_TO_DEG;
+    cm = 2 * cosf(ray) * cosf(angle) * front * back / (front + back);
+    return true;
+  }
+
   // ---- Reset the door direction from a flat thing beside the rover ----
   // Adds the side distance now (270 = left, 90 = right) to the line, if the reading is good.
   void watchSide(const Input& in, int sideDeg, int maxCm = kWallRayMaxCm) {
@@ -996,6 +1041,8 @@ class Route {
     if (next == TURN_RIGHT || next == TURN_LEFT_AT_E) {
       targetHeading_ = startHeading_;                       // the same way as at the door
     }
+    // Step 5 does not drive off at once: it first stands still and lines up on the panel.
+    if (next == DRIVE_TO_END && kUseStartPanel) phase_ = P_ALIGN;
     if (next == TURN_LEFT_TO_G) {
       targetHeading_ = newWay_ ? wrap360(startHeading_ + 90.0f) : startHeading_;
     }

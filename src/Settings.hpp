@@ -103,6 +103,25 @@ constexpr float kTurnToleranceDeg = 4.0f;       // the turn is finished inside t
 // catches a turn going the other way. If the rover ever sticks, press STOP on the page.
 constexpr float kTurnWrongWayDeg = 115.0f;      // error got bigger: wrong direction
 
+// ---- Step 5, first part: line up on the panel on the right before driving ----
+// The rover stands still and looks at the panel on its right. It drives on only when the panel
+// has been inside the band AND the rover has been parallel to it for kStartPanelHoldMs with no
+// break. A single bad reading starts that time again from zero.
+//
+// Nothing turns on the spot here. When the hold is finished, the measured panel direction is
+// used to correct the door direction, and the rover straightens itself out over the first
+// metres of normal driving. This rover cannot rotate on the spot at low power, so an align
+// turn would only make it stick.
+constexpr bool kUseStartPanel = true;           // false = the step drives off at once, as before
+constexpr int kStartPanelMinCm = 100;           // the panel must be at least this far away
+constexpr int kStartPanelMaxCm = 150;           // ...and at most this far
+constexpr float kStartPanelMaxDeg = 10.0f;      // and the rover this parallel to it. THE RISKY
+      // ONE: this is also the largest door-direction correction allowed, and the door direction
+      // is what every later turn in the route is counted from. Bigger = a crooked start is
+      // accepted and corrected; smaller = safer, but the rover waits for a better position.
+constexpr uint32_t kStartPanelHoldMs = 5000;    // all of that, without a break, this long
+constexpr uint32_t kStartPanelGiveUpMs = 20000; // still not good by then: stop and say so
+
 // ---- LiDAR directions: 0 = front, 90 = right, 180 = back, 270 = left ----
 constexpr int kLidarAngleShift = 180;           // raw LD20 angle + this = rover angle
 constexpr int kLidarMinCm = 20;                 // LidarScan ignores anything closer
@@ -132,8 +151,8 @@ constexpr uint32_t kWallSeenMs = 500;
 constexpr uint32_t kWallGoneMs = 1000;
 
 // Step 3: drives parallel to wall B/C. Distances are LiDAR centre to wall, like "Left" on the page.
-constexpr int kWallNearCm = 110;                // never closer than this
-constexpr int kWallFarCm = 140;                 // never farther; the rover aims at the middle (125)
+constexpr int kWallNearCm = 100;                // never closer than this
+constexpr int kWallFarCm = 130;                 // never farther; the rover aims at the middle (125)
 constexpr float kWallGain = 0.3f;               // degrees toward the wall for each cm too far
 constexpr float kWallMaxSteerDeg = 15.0f;       // largest angle toward or away from the wall
 constexpr int kWallRayDeg = 30;                 // two rays, 30 deg in front of and behind the left side
@@ -348,4 +367,6 @@ static_assert(kTurnDiff > 0.0f, "with no difference the rover drives straight an
 static_assert(kTurnDiff <= kTurnSpeed, "the inner side must stay forward: kTurnDiff cannot pass kTurnSpeed");
 static_assert(kEStopRampPerSec > kRampPerSec, "the emergency stop must brake faster than the normal stop");
 static_assert(kObstacleHardStopCm < kObstacleStopCm, "the hard stop must be closer than the normal obstacle stop");
+static_assert(kStartPanelMinCm < kStartPanelMaxCm, "the panel band is the wrong way round");
+static_assert(kStartPanelGiveUpMs > kStartPanelHoldMs, "the rover needs time to hold the panel");
 
