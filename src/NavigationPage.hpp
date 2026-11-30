@@ -51,14 +51,14 @@ button:disabled{background:#8a96a3;cursor:not-allowed}
 <header><h1>Rover 8</h1><span class="tag" id="link">Connecting</span></header>
 <section class="card idle" id="status"><p id="title">Connecting</p><p id="why">Waiting for the box.</p></section>
 
-<section class="card"><h2>1. Missions</h2>
+<section class="card"><h2>1. Mission</h2>
  <div class="row"><span>Running now</span><span id="way">Nothing</span></div>
- <p class="hint"><b>Old mission.</b> At the small pillar: turn 90 right, 1.5 m, turn 90 left,
-  drive north to wall G, turn 90 right, then along wall K.</p>
- <div class="buttons"><button class="start" id="startOld">Start old</button><button class="stop" id="stopOld">STOP</button></div>
- <p class="hint"><b>New mission.</b> At the small pillar: turn 45 right, one diagonal to the
-  K building, turn 45 right, then along wall K. Two steps shorter.</p>
- <div class="buttons"><button class="start" id="startNew">Start new</button><button class="stop" id="stopNew">STOP</button></div>
+ <label class="check"><input type="checkbox" id="newK">Use the new way to wall K</label>
+ <p class="hint"><b>Off:</b> at the small pillar turn 90 right, 1.5 m, turn 90 left, drive north
+  to wall G, turn 90 right, then along wall K.<br>
+  <b>On:</b> at the small pillar turn 45 right, one diagonal to the K building, turn 45 right,
+  then along wall K. Two steps shorter.</p>
+ <div class="buttons"><button class="start" id="start">Start</button><button class="stop" id="stop">STOP</button></div>
  <p class="links"><a href="/mission">Mission mode</a></p>
 </section>
 
@@ -129,6 +129,7 @@ let gpsOn=false;
 let canStart=false;
 const groupText=g=>'Steps '+g.first+'-'+g.last+': '+g.name;
 const newWay=()=>$('newGroup').checked?1:0;
+const newK=()=>$('newK').checked?1:0;
 
 async function loadGroups(){
  try{groups=await (await fetch('/api/groups',{cache:'no-store'})).json();}
@@ -155,11 +156,11 @@ function show(s){
  const v=view(s);
  $('status').className='card '+v[0];say('title',v[1]);say('why',v[2]);say('link','Connected to box');
  canStart=!s.running&&s.roverOk&&s.imuOk&&s.lidarOk;
- $('startOld').disabled=!canStart;$('startNew').disabled=!canStart;
- $('record').disabled=s.running;$('newGroup').disabled=s.running;
+ $('start').disabled=!canStart;
+ $('record').disabled=s.running;$('newGroup').disabled=s.running;$('newK').disabled=s.running;
  document.querySelectorAll('.group').forEach(b=>{b.disabled=!canStart;});
  // 1. Missions
- say('way',s.running?(s.newWay?'New mission':'Old mission'):'Nothing');
+ say('way',s.running?(s.newWay?'Running, new way to K':'Running, old way to K'):'Nothing');
  // 3. Checks
  check('roverOk',s.roverOk);check('imuOk',s.imuOk);check('lidarOk',s.lidarOk);
  gpsOn=s.gpsOn;
@@ -190,7 +191,7 @@ function offline(){
  $('status').className='card bad';say('title','NO CONNECTION');
  say('why','Join Wi-Fi CAS-Box-08. A running test can continue.');
  say('link','Not connected');canStart=false;
- $('startOld').disabled=true;$('startNew').disabled=true;
+ $('start').disabled=true;
 }
 async function poll(){
  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),1500);
@@ -198,13 +199,11 @@ async function poll(){
  catch(e){offline();}
  finally{clearTimeout(timer);setTimeout(poll,500);}
 }
-const startUrl=way=>'/api/start?group=0&new='+way+'&log='+($('record').checked?1:0);
+const startUrl=()=>'/api/start?group=0&new='+newK()+'&log='+($('record').checked?1:0);
 try{$('record').checked=localStorage.getItem('record')!=='0';}catch(e){}
 $('record').onchange=()=>{try{localStorage.setItem('record',$('record').checked?'1':'0');}catch(e){}};
-$('startOld').onclick=()=>fetch(startUrl(0),{method:'POST'});
-$('startNew').onclick=()=>fetch(startUrl(1),{method:'POST'});
-$('stopOld').onclick=()=>fetch('/api/stop',{method:'POST'});
-$('stopNew').onclick=()=>fetch('/api/stop',{method:'POST'});
+$('start').onclick=()=>fetch(startUrl(),{method:'POST'});
+$('stop').onclick=()=>fetch('/api/stop',{method:'POST'});
 $('gps').onclick=()=>fetch('/api/gps?on='+(gpsOn?0:1),{method:'POST'});
 $('restart').onclick=()=>{
  if(confirm('Restart the box? The rover stops and the run log (CSV) is deleted. Download it first.'))
