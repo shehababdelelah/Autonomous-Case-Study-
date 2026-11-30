@@ -144,8 +144,8 @@ async function loadGroups(){
 function view(s){
  if(s.blocked)return ['wait','OBSTACLE','Waiting until the path is clear.'];
  if(s.running)return ['ok','DRIVING',s.note&&s.note!=='Driving'?s.step+' - '+s.note:s.step];
- if(s.stepNumber===24)return ['ok','FINISHED','Check the real position with your eyes.'];
- if(s.stepNumber===25)return ['bad','STOPPED BY SAFETY',s.note];
+ if(s.stepNumber===23)return ['ok','FINISHED','Check the real position with your eyes.'];
+ if(s.stepNumber===24)return ['bad','STOPPED BY SAFETY',s.note];
  if(!s.roverOk)return ['bad','NO ROVER','The box cannot reach the rover.'];
  if(!s.imuOk)return ['wait','WAITING FOR THE IMU','The direction sensor is not ready.'];
  if(!s.lidarOk)return ['bad','NO LIDAR','No data from the LiDAR.'];
