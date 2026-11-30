@@ -273,7 +273,7 @@ void loop() {
       runGroup = web.groupWanted();
       const bool newWay = web.newWayWanted();   // which Start button was pressed
       if (runGroup == 0) {
-        route.start(in, Route::FORWARD_OUT, kLastStep, 0, newWay);   // the whole route
+        route.start(in, Route::FIND_DIRECTION, kLastStep, 0, newWay);   // the whole route
       } else {
         const TestGroup& group = kTestGroups[runGroup - 1];
         route.start(in, group.firstStep, group.lastStep, group.facingDeg, newWay);

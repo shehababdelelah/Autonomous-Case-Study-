@@ -73,19 +73,20 @@ class SideLine {
 
 class Route {
  public:
-  // The numbers match kLastStep in Settings.hpp. The page uses DONE = 23 and FAULT = 24.
+  // The numbers match kLastStep in Settings.hpp. The page uses DONE = 22 and FAULT = 23.
   enum Step : uint8_t {
-    IDLE, FORWARD_OUT, TURN_LEFT, COUNT_PILLARS,                                         //  0- 3
-    TURN_RIGHT, DRIVE_TO_END, TURN_RIGHT_AT_E, FORWARD_ALONG_E,                          //  4- 7
-    TURN_LEFT_AT_E, FIND_E_SIDE, ALONG_E_SIDE, FIND_PANEL, TO_RAMP,                      //  8-12
-    CROSS_RAMP, TURN_RIGHT_AT_PILLAR, FORWARD_AFTER_PILLAR, TURN_LEFT_TO_G,              // 13-16
-    DRIVE_TO_G, TURN_RIGHT_AT_G, ALONG_K, PAST_K, TURN_RIGHT_LAST, TO_LAST_PILLAR,       // 17-22
-    DONE, FAULT                                                                          // 23-24
+    IDLE, FIND_DIRECTION, COUNT_PILLARS,                                                 //  0- 2
+    TURN_RIGHT, DRIVE_TO_END, TURN_RIGHT_AT_E, FORWARD_ALONG_E,                          //  3- 6
+    TURN_LEFT_AT_E, FIND_E_SIDE, ALONG_E_SIDE, FIND_PANEL, TO_RAMP,                      //  7-11
+    CROSS_RAMP, TURN_RIGHT_AT_PILLAR, FORWARD_AFTER_PILLAR, TURN_LEFT_TO_G,              // 12-15
+    DRIVE_TO_G, TURN_RIGHT_AT_G, ALONG_K, PAST_K, TURN_RIGHT_LAST, TO_LAST_PILLAR,       // 16-21
+    DONE, FAULT                                                                          // 22-23
   };
 
-  // Steps 12 and 13 do several things one after the other. Each one is a phase: it has its own
+  // Steps 11 and 12 do several things one after the other. Each one is a phase: it has its own
   // target heading, its own start time and its own start distance. The page shows which one runs.
-  enum Phase : uint8_t { P_DRIVE, P_WATCH, P_SIDESTEP, P_TURN_BACK, P_SETTLE, P_PILLAR, P_ALIGN };
+  enum Phase : uint8_t { P_DRIVE, P_WATCH, P_SIDESTEP, P_TURN_BACK, P_SETTLE, P_PILLAR, P_ALIGN,
+                         P_LOOK, P_BACK, P_SPIN };
 
 
   struct Input {
@@ -103,7 +104,7 @@ class Route {
   // Every turn is counted from the door direction, so the turns stay right in a test group.
   // newWay = false: the old way from the small pillar to wall K (two 90 degree turns and a
   // drive north). newWay = true: one diagonal, see kNewWayDeg in Settings.hpp.
-  void start(const Input& in, int firstStep = FORWARD_OUT, int lastStep = kLastStep,
+  void start(const Input& in, int firstStep = FIND_DIRECTION, int lastStep = kLastStep,
              float facingDeg = 0, bool newWay = false) {
     newWay_ = newWay;
     startHeading_ = wrap360(in.headingDeg - facingDeg);
@@ -145,24 +146,90 @@ class Route {
     if (pausing_) return pause(in.nowMs, dt);
 
     switch (step_) {
-      case FORWARD_OUT:
-        driveStraight(in, dt);
-        if (reached(kFirstForwardM)) finishStep(in.nowMs);
-        break;
+      case FIND_DIRECTION: {   // find the wall of B and turn until it is on the LEFT
+        // The rover may be put down facing any of the four ways. Nothing here trusts the
+        // compass: only where the wall is. Step 1 needs the wall on the left, so:
+        //
+        //   wall LEFT    already right            -> finished
+        //   wall BEHIND  turn 90 left             -> the wall is then on the left
+        //   wall FRONT   turn 90 right            -> the wall is then on the left
+        //   wall RIGHT   turn 90 right            -> the wall is then in FRONT, and the line
+        //                                           above turns right once more. Two turns, but
+        //                                           only one rule is written for it.
+        //
+        // Every turn is a forward curve, so there must be room ahead before one starts. If
+        // there is not, the rover rolls back first (P_BACK) and then looks again.
+        switch (phase_) {
+          case P_SPIN:                                   // turning to the heading P_LOOK chose
+            if (turnFinished(in, dt)) {
+              note_ = "Looking for the wall";
+              startPhase(P_LOOK, in.nowMs, in.headingDeg);
+            }
+            break;
 
-      case TURN_LEFT:
-        if (turnFinished(in, dt)) finishStep(in.nowMs);   // a short curve: there is little room at the door
+          case P_BACK:                                   // making room in front for the turn
+            if (backOff(in, dt)) {
+              note_ = "Looking for the wall";
+              startPhase(P_LOOK, in.nowMs, in.headingDeg);
+            }
+            break;
+
+          default: {                                     // P_LOOK: stand still and decide
+            speed_ = left_ = right_ = 0;
+
+            if (found_ > kStartMaxTurns) { fail("Wall never came to the left"); break; }
+
+            // Condition 1: the wall is already on the left. Whatever the rover faces now IS the
+            // along-the-wall direction, so the door direction is 90 deg to the right of it.
+            // Every later turn is counted from that, so it is set here and nowhere else.
+            if (wallAt(270, kStartWallMaxCm)) {
+              startHeading_ = wrap360(in.headingDeg + 90.0f);
+              note_ = "Wall on the left: ready";
+              finishStep(in.nowMs);
+              break;
+            }
+
+            // Which way to turn. Behind means left; in front and on the right both mean right.
+            const bool behind = wallAt(180, kStartWallMaxCm);
+            const bool ahead = wallAt(0, kStartWallMaxCm);
+            const bool beside = wallAt(90, kStartWallMaxCm);
+            if (!behind && !ahead && !beside) { fail("No wall found at the start"); break; }
+
+            // Room to turn? A curve turn drives forward, so it must not start nose to the wall.
+            const int frontCm = frontMinCm(kFrontConeDeg);
+            if (frontCm > 0 && frontCm < kStartTurnRoomCm) {
+              note_ = "Too close: rolling back";
+              startPhase(P_BACK, in.nowMs, in.headingDeg);
+              break;
+            }
+
+            ++found_;                                    // one more turn used up
+            if (behind) {
+              note_ = "Wall behind: turning left";
+              startPhase(P_SPIN, in.nowMs, wrap360(in.headingDeg - 90.0f));
+            } else {
+              note_ = ahead ? "Wall in front: turning right" : "Wall right: turning right";
+              startPhase(P_SPIN, in.nowMs, wrap360(in.headingDeg + 90.0f));
+            }
+            break;
+          }
+        }
         break;
+      }
 
       case COUNT_PILLARS:
+        // The first kBeforePillarsM are only driving: nothing is counted there. It carries the
+        // rover clear of the door and of whatever stands at the start of the wall.
         keepWallDistance(in, wrap360(startHeading_ - 90.0f), kWallNearCm, kWallFarCm);
         driveStraight(in, dt);
-        if (pillarFilter_.update(pillarOnRight(), in.nowMs) &&
-            (pillars_ == 0 || stepM_ - lastPillarM_ >= kPillarMinGapM)) {
-          ++pillars_;               // a new pillar, far enough from the last one
-          lastPillarM_ = stepM_;
+        if (stepM_ >= kBeforePillarsM) {
+          if (pillarFilter_.update(pillarOnRight(), in.nowMs) &&
+              (pillars_ == 0 || stepM_ - lastPillarM_ >= kPillarMinGapM)) {
+            ++pillars_;               // a new pillar, far enough from the last one
+            lastPillarM_ = stepM_;
+          }
+          if (wallFilter_.update(wallOnLeft(), in.nowMs)) ++walls_;
         }
-        if (wallFilter_.update(wallOnLeft(), in.nowMs)) ++walls_;
         if (pillars_ >= kPillarsNeeded && walls_ >= kWallsNeeded) nextStepNoStop(in.nowMs);
         else if (stepM_ >= kCountMaxM) fail("Pillars or walls not found");
         break;
@@ -252,8 +319,8 @@ class Route {
         if (turnFinished(in, dt)) finishStep(in.nowMs);   // the curve rolls forward: wall E is 80 cm away
         break;
 
-       case FORWARD_ALONG_E: {   // 7: along wall E until a pillar on the right, then kAfterEPillarM more
-        // Keep the distance to wall E on the left, like steps 3, 10, 19 and 20 do with their walls.
+       case FORWARD_ALONG_E: {   // 6: along wall E until a pillar on the right, then kAfterEPillarM more
+        // Keep the distance to wall E on the left, like steps 2, 9, 18 and 19 do with their walls.
         if (wallLeft(kLidarMinCm, kFollowWallMaxCm)) {
           keepWallDistance(in, startHeading_, kEWallNearCm, kEWallFarCm);
         }
@@ -268,7 +335,7 @@ class Route {
             refDone_ = true;
           }
         }
-        // The same pillar check as in step 3: enough directions, seen long enough, and far enough
+        // The same pillar check as in step 2: enough directions, seen long enough, and far enough
         // from the pillar before. The step ends kAfterEPillarM after pillar number kEPillarsNeeded.
         const bool seen = stepM_ >= kAlongEMinM && hits(90, kPillarFanDeg, kEPillarMinCm, kEPillarMaxCm) >= kPillarMinHits;
         if (pillarFilter_.update(seen, in.nowMs) && (found_ == 0 || stepM_ - lastPillarM_ >= kPillarMinGapM)) {
@@ -288,7 +355,7 @@ class Route {
         if (turnFinished(in, dt)) finishStep(in.nowMs);
         break;
 
-      case FIND_E_SIDE:   // 9: the side wall of E on the left, closer than kESideFindMaxCm
+      case FIND_E_SIDE:   // 8: the side wall of E on the left, closer than kESideFindMaxCm
         driveStraight(in, dt);
         if (wallFilter_.update(wallLeft(kLidarMinCm, kESideFindMaxCm), in.nowMs)) {
           ++walls_;                      // the side wall of E counts as wall 4
@@ -298,8 +365,8 @@ class Route {
         }
         break;
 
-      case ALONG_E_SIDE: {   // 10: along the side wall of E; after its end, on to the fire hydrant
-        // Caught out to kESideCatchCm, not kFollowWallMaxCm: step 9 hands over with the wall
+      case ALONG_E_SIDE: {   // 9: along the side wall of E; after its end, on to the fire hydrant
+        // Caught out to kESideCatchCm, not kFollowWallMaxCm: step 8 hands over with the wall
         // up to 130 cm away, and the rover has to be able to pull itself in from there.
         const bool wallThere = wallLeft(kLidarMinCm, kESideCatchCm);
         if (wallThere) {
@@ -318,8 +385,8 @@ class Route {
         break;
       }
 
-      case FIND_PANEL:   // 11: beside the wall of E, and the panel on the left says the ramp comes next
-        // The same wall keeping as step 10, a little further out. If the wall is not there any
+      case FIND_PANEL:   // 10: beside the wall of E, and the panel on the left says the ramp comes next
+        // The same wall keeping as step 9, a little further out. If the wall is not there any
         // more, nothing happens here and the rover simply drives straight on.
         if (wallLeft(kLidarMinCm, kFollowWallMaxCm)) {
           keepWallDistance(in, startHeading_, kPanelWallNearCm, kPanelWallFarCm);
@@ -333,7 +400,7 @@ class Route {
         }
         break;
 
-      case TO_RAMP:   // 12: straight on. The wall of I on the left says the ramp is reached.
+      case TO_RAMP:   // 11: straight on. The wall of I on the left says the ramp is reached.
         switch (phase_) {
           case P_WATCH:   // standing still in front of something: is it the beam?
             if (watchFront(in, dt, kFrontConeDeg, kBeamStopCm, kBeamHoldMs)) {
@@ -368,10 +435,10 @@ class Route {
             break;
 
           default: {   // P_DRIVE: over the ramp, beside the wall of I, watching ahead for the beam
-            // Keep the distance to the wall of I on the left, the same as steps 7, 10 and 19 do
+            // Keep the distance to the wall of I on the left, the same as steps 6, 9 and 18 do
             // with their walls. It is caught from further away: the wall of I is about 2 m off.
             // Not in the first kIWallFromM: there is no wall of I there yet, but the panel from
-            // step 11 is still on the left at about the same distance and would be followed.
+            // step 10 is still on the left at about the same distance and would be followed.
             if (stepM_ >= kIWallFromM && wallLeft(kLidarMinCm, kIWallCatchCm)) {
               keepWallDistance(in, startHeading_, kIWallNearCm, kIWallFarCm);
             }
@@ -391,7 +458,7 @@ class Route {
         }
         break;
 
-      case CROSS_RAMP:   // 13: straight beside the wall of I, stand still, then on to the small pillar
+      case CROSS_RAMP:   // 12: straight beside the wall of I, stand still, then on to the small pillar
         switch (phase_) {
           case P_SETTLE:   // the gyro settles best when the rover does not move
             speed_ = left_ = right_ = 0;
@@ -407,7 +474,7 @@ class Route {
 
           case P_WATCH:   // standing still in front of something: is it the small pillar?
             if (watchFront(in, dt, kPillarFrontDeg, kSmallPillarSeenCm, kSmallPillarHoldMs)) {
-              finishStep(in.nowMs);        // step 14 turns right
+              finishStep(in.nowMs);        // step 13 turns right
             } else if (watchGone_) {
               startPhase(P_PILLAR, in.nowMs, startHeading_);   // it walked away, or it is not the pillar
             }
@@ -436,21 +503,21 @@ class Route {
         }
         break;
 
-      case TURN_RIGHT_AT_PILLAR:   // 14
-      case TURN_RIGHT_AT_G:        // 18
-      case TURN_RIGHT_LAST:        // 21
+      case TURN_RIGHT_AT_PILLAR:   // 13
+      case TURN_RIGHT_AT_G:        // 17
+      case TURN_RIGHT_LAST:        // 20
         if (turnFinished(in, dt)) finishStep(in.nowMs);   // the direction is set in enterStep()
         break;
 
-      case TURN_LEFT_TO_G:         // 16: the second turn, now along the K building
-        // After this turn the new way already faces along wall K, so steps 17 and 18 are skipped.
+      case TURN_LEFT_TO_G:         // 15: the second turn, now along the K building
+        // After this turn the new way already faces along wall K, so steps 16 and 17 are skipped.
         if (turnFinished(in, dt)) {
           if (newWay_) finishStepJump(in.nowMs, ALONG_K);
           else finishStep(in.nowMs);
         }
         break;
 
-      case FORWARD_AFTER_PILLAR:   // 15: between the two turns
+      case FORWARD_AFTER_PILLAR:   // 14: between the two turns
         driveStraight(in, dt);
         if (!newWay_) {
           if (reached(kAfterSmallPillarM)) finishStep(in.nowMs);   // old way: a short hop
@@ -461,7 +528,7 @@ class Route {
         }
         break;
 
-      case DRIVE_TO_G:   // 17: wall G in front, then stop
+      case DRIVE_TO_G:   // 16: wall G in front, then stop
         driveStraight(in, dt);
         if (endWallFilter_.update(wallFront(kGStopCm), in.nowMs)) {
           speed_ = left_ = right_ = 0;   // stop at once
@@ -471,8 +538,8 @@ class Route {
         }
         break;
 
-      case ALONG_K:   // 19: along wall K on the left, count two pillars on the right
-        // Wall K is caught from much further out than the other walls: after the turn in step 18
+      case ALONG_K:   // 18: along wall K on the left, count two pillars on the right
+        // Wall K is caught from much further out than the other walls: after the turn in step 17
         // the rover can be 1.5-2.5 m away from it, and the usual kFollowWallMaxCm would never see it.
         if (wallLeft(kLidarMinCm, kKWallCatchCm)) keepWallDistance(in, wrap360(startHeading_ + 90.0f), kKWallNearCm, kKWallFarCm);
         driveStraight(in, dt);
@@ -482,7 +549,7 @@ class Route {
         else if (stepM_ >= kAlongKMaxM) fail("Pillars along K not found");
         break;
 
-      case PAST_K: {   // 20: past the end of wall K (wall G on the left), then stop
+      case PAST_K: {   // 19: past the end of wall K (wall G on the left), then stop
         const bool kThere = wallLeft(kLidarMinCm, kFollowWallMaxCm);
         if (kThere) {
           keepWallDistance(in, wrap360(startHeading_ + 90.0f), kKWallNearCm, kKWallFarCm);
@@ -499,7 +566,7 @@ class Route {
         break;
       }
 
-      case TO_LAST_PILLAR:   // 22: the last pillar in front, then stop: mission finished
+      case TO_LAST_PILLAR:   // 21: the last pillar in front, then stop: mission finished
         driveStraight(in, dt);
         if (smallFilter_.update(somethingFront(kLastPillarStopCm, kPillarFrontDeg), in.nowMs)) {
           speed_ = left_ = right_ = 0;   // stop at once, it is close
@@ -548,8 +615,7 @@ class Route {
   static const char* name(Step step) {
     switch (step) {
       case IDLE: return "Not started";
-      case FORWARD_OUT: return "Forward out of the door";
-      case TURN_LEFT: return "Turning left";
+      case FIND_DIRECTION: return "Finding the way to face";
       case COUNT_PILLARS: return "Counting pillars and walls";
       case TURN_RIGHT: return "Turning right";
       case DRIVE_TO_END: return "Driving to wall E";
@@ -608,6 +674,9 @@ class Route {
     return hits(0, kFrontConeDeg, kLidarMinCm, kObstacleHardStopCm + kLidarToFrontCm) >= kObstacleMinHits;
   }
   bool wallOnLeft() const { return wallHits() >= kWallMinHits; }
+  // Step 1: a wall in ANY direction. 0 = front, 90 = right, 180 = back, 270 = left. The same
+  // test as wallOnLeft, so a wall counts here exactly when it would count there.
+  bool wallAt(int deg, int maxCm) const { return hits(deg, kWallFanDeg, kLidarMinCm, maxCm) >= kWallMinHits; }
   bool pillarOnRight() const { return pillarHits() >= kPillarMinHits; }
 
   bool panelOnRight() const {
@@ -618,7 +687,7 @@ class Route {
     return hits(0, kEndWallFanDeg, kLidarMinCm, kEndWallStopCm + kLidarToFrontCm) >= kEndWallMinHits;
   }
 
-  // ---- Checks for steps 7 to 22. All distances are from the LiDAR centre, like the page. ----
+  // ---- Checks for steps 6 to 21. All distances are from the LiDAR centre, like the page. ----
   // A wall on the left: many directions see it.
   bool wallLeft(int minCm, int maxCm) const { return hits(270, kWallFanDeg, minCm, maxCm) >= kWallMinHits; }
   // Something small on the left (fire hydrant, bench leg): a few directions see it.
@@ -634,7 +703,7 @@ class Route {
   bool somethingFront(int maxCm, int fanDeg) const { return hits(0, fanDeg, kLidarMinCm, maxCm) >= kSmallMinHits; }
 
   
-  // ---- Steps 3, 10, 19, 20: drive parallel to the wall on the left ----
+  // ---- Steps 2, 9, 18, 19: drive parallel to the wall on the left ----
   // Average distance in cm around one direction. 0 if fewer than 3 good readings, or if they
   // do not agree: then the ray is at the end of a wall and half sees what is behind it.
   float rayCm(int centerDeg, int maxCm = kWallRayMaxCm) const {
@@ -671,7 +740,7 @@ class Route {
     targetHeading_ = wrap360(wallHeading - steer);   // - = to the left, toward the wall
   }
 
-  // ---- Step 5: the panel on the right, measured while standing still ----
+  // ---- Step 4: the panel on the right, measured while standing still ----
   // Two rays, kWallRayDeg in front of and behind the right side: exactly how the wall on the
   // left is measured, mirrored. If the two distances are the same, the rover is parallel to the
   // panel. cm comes back as the distance to it, angleDeg as how far the nose points away from
@@ -771,7 +840,7 @@ class Route {
   // ---- Moving ----
   // Stops at once for an obstacle. It stays stopped until the front is clear for kClearMs.
   // ---- The ramp, felt with the IMU ----
-  // flatPitchDeg_ is the pitch on the flat ground where step 12 started. The nose first tilts by
+  // flatPitchDeg_ is the pitch on the flat ground where step 11 started. The nose first tilts by
   // kRampPitchDeg (up or down), and the ramp counts as finished once the pitch is back inside
   // kRampFlatDeg for kRampFlatMs. Nothing fails if it never happens: the step ends on distance.
   bool rampFinished(const Input& in) {
@@ -851,6 +920,30 @@ class Route {
     return blocked_;
   }
 
+  // ---- Step 1 only: roll slowly backwards to make room in front ----
+  // waitForObstacle watches the front, which is no help while reversing, so the back is watched
+  // here instead. Returns true when there is room ahead, when something is behind, or when the
+  // rover has reversed as far as kStartBackMaxM allows: in every case it has stopped.
+  bool backOff(const Input& in, float dt) {
+    const int frontCm = frontMinCm(kFrontConeDeg);
+    const bool roomNow = frontCm == 0 || frontCm >= kStartTurnRoomCm;
+    const bool behindNow = wallAt(180, kStartBackClearCm);
+    const bool farEnough = phaseM_ - stepM_ >= kStartBackMaxM;
+
+    if (behindNow) note_ = "Cannot roll back: wall behind";
+    else if (farEnough) note_ = "Rolled back as far as allowed";
+
+    if (roomNow || behindNow || farEnough) return brake(kTurnBrakePerSec * dt);
+
+    speed_ = max(speed_ - kRampPerSec * dt, -kStartBackSpeed);
+    const float metres = kRealSpeedMps * (speed_ / kDriveSpeed) * dt;   // negative: going back
+    stepM_ += metres;
+    totalM_ += metres;
+    left_ = speed_;
+    right_ = speed_ * kRightTrim;
+    return false;
+  }
+
   void driveStraight(const Input& in, float dt) {
     if (waitForObstacle(in, dt)) return;
 
@@ -926,7 +1019,7 @@ class Route {
     return false;
   }
 
-  // ---- Phases inside one step (steps 12 and 13) ----
+  // ---- Phases inside one step (steps 11 and 12) ----
   // A phase gets its own target heading, start time and start distance. The turn timeout and
   // the turn pulses count from the start of the phase, not from the start of the step.
   void startPhase(uint8_t next, uint32_t nowMs, float targetDeg) {
@@ -1030,8 +1123,9 @@ class Route {
     smallFilter_.reset(nowMs);
 
     // Turns: the new direction, counted from startHeading_ (the way the rover faced at the door).
-    if (next == TURN_LEFT) targetHeading_ = wrap360(startHeading_ - 90.0f);
-    // Steps 11-13 drive straight in the door direction, so the wall following of step 10
+    // Step 1 has no target yet: it stands still and looks for the wall first.
+    if (next == FIND_DIRECTION) phase_ = P_LOOK;
+    // Steps 10-12 drive straight in the door direction, so the wall following of step 9
     // cannot leave a crooked heading behind.
     if (next == FIND_PANEL || next == TO_RAMP || next == CROSS_RAMP) targetHeading_ = startHeading_;
     if (next == TO_RAMP) {
@@ -1041,7 +1135,7 @@ class Route {
     if (next == TURN_RIGHT || next == TURN_LEFT_AT_E) {
       targetHeading_ = startHeading_;                       // the same way as at the door
     }
-    // Step 5 does not drive off at once: it first stands still and lines up on the panel.
+    // Step 4 does not drive off at once: it first stands still and lines up on the panel.
     if (next == DRIVE_TO_END && kUseStartPanel) phase_ = P_ALIGN;
     if (next == TURN_LEFT_TO_G) {
       targetHeading_ = newWay_ ? wrap360(startHeading_ + 90.0f) : startHeading_;
@@ -1049,7 +1143,7 @@ class Route {
     if (next == TURN_RIGHT_AT_E || next == TURN_RIGHT_AT_G) {
       targetHeading_ = wrap360(startHeading_ + 90.0f);      // 90 to the right of that
     }
-    // Steps 14 and 16 are the two turns to wall K. The old way turns 90 right and then 90
+    // Steps 13 and 15 are the two turns to wall K. The old way turns 90 right and then 90
     // left again; the new way turns kNewWayDeg right twice, which adds up to the same 90.
     if (next == TURN_RIGHT_AT_PILLAR) {
       targetHeading_ = wrap360(startHeading_ + (newWay_ ? kNewWayDeg : 90.0f));
@@ -1082,7 +1176,7 @@ class Route {
   bool hardStop_ = false;    // STOP pressed again while braking: cut the power at once
   bool newWay_ = false;      // the diagonal from the small pillar to wall K
   bool lifted_ = false;      // the rover is off the ground, in somebody's hands
-  bool onRamp_ = false;      // step 12: the nose has tilted, the rover is on the ramp
+  bool onRamp_ = false;      // step 11: the nose has tilted, the rover is on the ramp
   float flatPitchDeg_ = 0;   // the pitch on the flat ground before the ramp
   uint32_t levelSinceMs_ = 0;  // since when the nose has been level again
   uint32_t flatSinceMs_ = 0; // since when it has been flat again
@@ -1090,31 +1184,31 @@ class Route {
   float startHeading_ = 0, targetHeading_ = 0;
   float speed_ = 0, pull_ = 0, left_ = 0, right_ = 0;
   float spin_ = 0;   // turn power now, + = turn right; it ramps (turnFinished, eStop)
-  SideLine line_;            // the wall or panel beside the rover in this step (steps 5, 7)
+  SideLine line_;            // the wall or panel beside the rover in this step (steps 4, 6)
   bool refDone_ = false;     // the door direction was already reset in this step
   float lastResetDeg_ = 0;   // the last change of the door direction, for testing
   float pitchDeg_ = 0;       // newest IMU pitch, kept only so the CSV can show it
   float stepM_ = 0, totalM_ = 0;
-  float lastPillarM_ = 0;   // where the last pillar was counted, in metres of step 3
-  float lastLeftPillarM_ = -99;   // step 5: where the last left pillar was measured
-  float fixUntilM_ = -1;         // step 5: drive the sideways correction until here
+  float lastPillarM_ = 0;   // where the last pillar was counted, in metres of step 2
+  float lastLeftPillarM_ = -99;   // step 4: where the last left pillar was measured
+  float fixUntilM_ = -1;         // step 4: drive the sideways correction until here
   float lastWallM_ = 0;     // where the wall we follow was last seen, in metres of this step (12, 22)
-  float foundAtM_ = -1;     // step 7: where the pillar was seen, -1 = not yet
+  float foundAtM_ = -1;     // step 6: where the pillar was seen, -1 = not yet
   int found_ = 0;           // things found in this step: bench legs (13), pillars (21), wall G (22)
   int pillars_ = 0, walls_ = 0, panels_ = 0;
   bool blocked_ = false, pausing_ = false;
-  // Steps 11 to 18
+  // Steps 10 to 17
   bool beamDone_ = false;    // the beam is behind the rover: it is never looked for again
   bool watchGone_ = false;   // the thing in front went away by itself
-  uint8_t phase_ = P_DRIVE;  // which part of step 12 or 13 runs now
+  uint8_t phase_ = P_DRIVE;  // which part of step 11 or 12 runs now
   float phaseM_ = 0;         // step metres when this phase began
   float detourM_ = 0;        // sideways metres driven around the beam
   uint32_t phaseMs_ = 0, turnStartMs_ = 0;
   uint32_t goneSinceMs_ = 0; // since when the thing in front was not in the reading
   uint32_t holdSinceMs_ = 0; // since when it stands at the same distance
   int holdCm_ = 0;           // how far it stood then
-  float iWallDoorDeg_ = -1000;   // door direction measured from the wall of I (step 16)
-  float settleHeading_ = -1000;  // heading when the rover stopped in step 17
+  float iWallDoorDeg_ = -1000;   // door direction measured from the wall of I (step 15)
+  float settleHeading_ = -1000;  // heading when the rover stopped in step 16
   uint32_t lastMs_ = 0, stepStartMs_ = 0, pauseStartMs_ = 0;
   uint32_t clearSinceMs_ = 0, headingBadSinceMs_ = 0;
 };
