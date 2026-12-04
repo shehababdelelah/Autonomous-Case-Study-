@@ -99,6 +99,7 @@ button:disabled{background:#8a96a3;cursor:not-allowed}
 <section class="card"><h2>6. Rover</h2>
  <div class="row"><span>Wheels left / right</span><span id="wheels">-</span></div>
  <div class="row"><span>Heading / target</span><span id="heading">-</span></div>
+ <div class="row"><span>Pitch / roll</span><span id="tilt">-</span></div>
  <div class="row"><span>Battery</span><span id="battery">-</span></div>
 </section>
 
@@ -181,6 +182,7 @@ function show(s){
  // 6. Rover
  say('wheels',s.left.toFixed(2)+' / '+s.right.toFixed(2));
  say('heading',s.headingDeg.toFixed(1)+' / '+s.targetDeg.toFixed(1));
+ say('tilt',s.pitchDeg.toFixed(1)+' / '+s.rollDeg.toFixed(1)+' deg');
  say('battery',s.voltage>0?s.voltage.toFixed(1)+' V':'-');
  // 7. GPS and time
  say('clock',s.clock);

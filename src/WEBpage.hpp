@@ -20,6 +20,7 @@ class WEBpage {
     float left = 0, right = 0, distanceM = 0, voltage = 0;
     int pillars = 0, walls = 0, panels = 0;
     float headingDeg = 0, targetDeg = 0;
+    float pitchDeg = 0, rollDeg = 0;   // for the lifted-off-the-ground check
     int frontCm = 0, rightCm = 0, backCm = 0, leftCm = 0;
     // GPS and the clock
     bool gpsOn = false, gpsFix = false;

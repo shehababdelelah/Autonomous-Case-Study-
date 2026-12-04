@@ -201,6 +201,8 @@ static void publishStatus(const Route::Input& in) {
   s.roverOk = in.roverOk;
   s.imuOk = in.imuOk;
   s.lidarOk = in.lidarOk;
+  s.pitchDeg = in.pitchDeg;
+  s.rollDeg = in.rollDeg;
   s.stepNumber = route.step();
   s.group = runGroup;
   s.newWay = route.newWay();

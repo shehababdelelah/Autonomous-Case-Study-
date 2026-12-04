@@ -23,7 +23,7 @@
 constexpr int kLastStep = 21;              // the whole route; a test group can stop earlier
 
 // ---- Driving ----
-constexpr float kDriveSpeed = 0.30f;    // was 0.30f: the weak left side needs more power
+constexpr float kDriveSpeed = 0.40f;    // was 0.30f: the weak left side needs more power
 constexpr float kRightTrim  = 1.0f;    // 0.18f; was 0.20f: outdoors it pulls left
 constexpr float kRampPerSec = 0.20f;    //0.3 was 0.20f: start and stop still take 1.5 s
 // No step cuts the power to 0 any more: every stop is this ramp. How far the rover rolls while
@@ -73,22 +73,15 @@ constexpr int kStartMaxTurns = 3;               // more than three 90 deg turns 
 // ---- Route distances, in metres ----
 // Only the "Simple start" tick box uses this: the old step 1 drove this far out of the door
 // before turning 90 left. The new step 1 does not drive at all.
-constexpr float kFirstForwardM = 0.10f;
+constexpr float kFirstForwardM = 0.90f;
 constexpr float kBeforePillarsM = 1.50f;        // step 2 drives this far before it counts anything
 constexpr float kCountMaxM = 40.0f;             // stop if the pillars are not found
 constexpr float kToEndMinM = 20.0f;             // MEASURE: right turn to wall E, minus 3 m (0 = off).
                                                 // 20 for now: in run openSee, step 4 drove 25 m and wall E was not reached yet
 constexpr float kToEndMaxM = 50.0f;             // stop if wall E is not found
-// ---- Step 4: the three pillars on the left hold the straight line ----
-// They all stand the same distance from the line the rover should drive, so each one tells it
-// how far it has drifted. Set kUseLeftPillars to false to switch the whole thing off.
-constexpr bool kUseLeftPillars = true;
-constexpr int kLeftPillarCm = 230;              // your plan: 2.30 m from the line to the pillars
-constexpr int kLeftPillarMinCm = 170;           // a pillar only counts inside this band
-constexpr int kLeftPillarMaxCm = 300;
-constexpr int kLeftPillarDeadCm = 10;           // less than this is not worth correcting
-constexpr float kLeftPillarMaxFixM = 0.80f;     // never correct more than this at one pillar
-constexpr float kLeftPillarFixDeg = 10.0f;      // how far it aims back toward the line
+// Step 4 drives to wall E on the IMU alone. The three pillars on the left used to measure the
+// sideways drift and steer back onto the line; that is deleted. The panel check at the start of
+// step 4 is now the only correction, and it fixes the DIRECTION, not the position.
 
 // ---- Hold a straight line, values from Robot_8 ----
 constexpr float kHeadingGain = 0.05f;           // wheel command per degree of error
@@ -102,14 +95,9 @@ constexpr uint32_t kHeadingErrorMs = 1500;      // ...if it lasts this long
 // ---- Reset the door direction from a flat thing beside the rover (SideLine in Route.hpp) ----
 // The rover drives past it and watches the side distance. If the distance changes, the rover
 // is not parallel, and the door direction is corrected by that angle.
-constexpr bool kUsePanelRef = false;            // step 4: the panel on the right (short, so less exact: test it first)
 constexpr bool kUseWallERef = true;             // step 6: wall E on the left
 constexpr float kRefMinLenM = 0.5f;             // the thing must be seen for at least this far
 constexpr float kWallRefMaxDeg = 12.0f;         // a bigger correction from a wall is not believed
-constexpr float kPanelRefMaxDeg = 6.0f;         // ...from the short panel
-constexpr int kPanelRefMinCm = 80;              // the panel is between these two on the right
-constexpr int kPanelRefMaxCm = 220;             // (your measure: about 150)
-constexpr float kPanelRefEndM = 3.0f;           // look for the panel only this far into step 4
 constexpr float kWallERefM = 2.5f;              // step 6: measure wall E over this far, then correct
 
 // ---- Turning ----
@@ -188,10 +176,16 @@ constexpr float kEStopRampPerSec = 1.0f;        // wheel command per second whil
 // just much faster. At 4.0 a full 0.30 comes down over two 50 ms loops and rolls about 1 cm,
 // so the 12 cm hard-stop margin is still there and the gearbox gets no kick.
 // Raise it towards a cut, lower it for a gentler stop that rolls further.
-constexpr float kEStopHardPerSec = 4.0f;
+constexpr float kEStopHardPerSec = 8.0f;
 // Picked up off the ground: leaning more than this in pitch or roll. On the ground the
 // rover stays inside a few degrees, and the ramp measured 8, so 25 is well clear.
-constexpr float kLiftedDeg = 25.0f;
+// Lifting the rover is seen as TILT, and nothing else. Held perfectly level it cannot be seen
+// at all: standing still in the air and standing still on the floor give the IMU exactly the
+// same reading, 1 g straight down. So pick this as low as the ramp allows.
+// The ramp in step 12 measured 8 deg of pitch, so this must stay well above 8.
+// Watch the Pitch / roll row on the page while you lift the rover, and set this to about half
+// of the smallest tilt you see.
+constexpr float kLiftedDeg = 10.0f;             // was 25: a gentle hand lift never reached it
 constexpr uint32_t kBackDownMs = 1000;          // flat again this long = back on the ground
 constexpr bool kEStopHardOnSecondStop = true;   // STOP pressed again while braking: 0 at once
 constexpr int kObstacleHardStopCm = 12;         // obstacle closer than this to the rover front: 0 at once
@@ -413,8 +407,6 @@ constexpr int kTestGroupCount = sizeof(kTestGroups) / sizeof(kTestGroups[0]);
 // Checked when you build: these numbers must fit together.
 static_assert(kEndWallStopCm > kObstacleStopCm, "wall E: the obstacle stop would come first");
 static_assert(kNewWayStopCm > kObstacleStopCm + kLidarToFrontCm, "the new way would hit the obstacle stop first");
-static_assert(kLeftPillarFixDeg < kMaxHeadingErrorDeg, "the pillar correction would look like a lost line");
-static_assert(kLeftPillarMinCm < kLeftPillarCm && kLeftPillarCm < kLeftPillarMaxCm, "the pillar distance must be inside its band");
 static_assert(kSmallPillarSeenCm > kObstacleStopCm + kLidarToFrontCm, "step 12: the obstacle stop would come first");
 static_assert(kBeamStopCm > kObstacleStopCm + kLidarToFrontCm, "the beam check must come before the obstacle stop");
 static_assert(kLastPillarStopCm > kObstacleStopCm + kLidarToFrontCm, "step 21: the obstacle stop would come first");
@@ -423,6 +415,7 @@ static_assert(kTurnDiff > 0.0f, "with no difference the rover drives straight an
 static_assert(kTurnDiff <= kTurnSpeed, "the inner side must stay forward: kTurnDiff cannot pass kTurnSpeed");
 static_assert(kEStopRampPerSec > kRampPerSec, "the emergency stop must brake faster than the normal stop");
 static_assert(kEStopHardPerSec > kEStopRampPerSec, "the safety stop must brake faster than the normal emergency stop");
+static_assert(kLiftedDeg > 2 * kRampPitchDeg, "the ramp would be mistaken for being picked up");
 static_assert(kEndWallStopCm > kObstacleStopCm + kLidarToFrontCm, "wall E: the obstacle stop would come first");
 static_assert(kGStopCm > kObstacleStopCm + kLidarToFrontCm, "wall G: the obstacle stop would come first");
 static_assert(kObstacleHardStopCm < kObstacleStopCm, "the hard stop must be closer than the normal obstacle stop");

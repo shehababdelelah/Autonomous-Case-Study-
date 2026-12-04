@@ -287,9 +287,13 @@ class Route {
         break;
 
       case DRIVE_TO_END:
-        // Three parts. First kPanelLeadM of driving, which carries the rover far enough along
-        // for the panel to be beside it. Then it stands still and lines up on that panel. Then
-        // it drives to wall E, which is everything below and is unchanged.
+        // Three parts, in this order:
+        //   1  drive kPanelLeadM, so the panel is beside the rover
+        //   2  stand still, find the panel on the right, line up on it, fix the door direction
+        //   3  drive to wall E holding that direction with the IMU, and nothing else
+        // Part 3 has no sideways correction of any kind: the panel in part 2 is the only fix,
+        // and after that the rover only keeps its heading. The IMU can hold the DIRECTION but
+        // it cannot see the POSITION, so any sideways error from here on stays.
         if (phase_ == P_LEAD) {
           driveStraight(in, dt);
           if (reached(kPanelLeadM)) {
@@ -326,43 +330,11 @@ class Route {
           }
           break;   // the wheels are left at 0: nothing moves in this phase
         }
+        // Nothing steers sideways here any more. The panel above has already put the door
+        // direction right, and driveStraight holds that direction with the IMU: targetHeading_
+        // was set to startHeading_ when P_DRIVE began and nothing moves it again.
         driveStraight(in, dt);
         if (panelFilter_.update(panelOnRight(), in.nowMs)) ++panels_;   // for the page only
-        if (kUsePanelRef && !refDone_) {
-          const float cm = rayCm(90);
-          if (stepM_ <= kPanelRefEndM && cm >= kPanelRefMinCm && cm <= kPanelRefMaxCm) {
-            line_.add(cm, stepM_, wrap180(in.headingDeg - startHeading_));
-          } else if (stepM_ > kPanelRefEndM || (line_.seen() && stepM_ - line_.lastM() > 0.30f)) {
-            // The panel has passed. The door direction is along the panel.
-            resetDoorDirection(lineHeading(false), kPanelRefMaxDeg);
-            refDone_ = true;
-          }
-        }
-        // The three pillars on the left all stand kLeftPillarCm from the line the rover should
-        // drive. Every pillar it passes is measured: the difference is how far it has drifted
-        // sideways, and it aims kLeftPillarFixDeg back toward the line until that is used up.
-        // If no pillar is seen, nothing happens and the rover drives as before.
-        if (kUseLeftPillars) {
-          if (fixUntilM_ > 0) {                       // a correction is running
-            if (stepM_ >= fixUntilM_) {
-              fixUntilM_ = -1;
-              targetHeading_ = startHeading_;         // back onto the straight line
-              note_ = "Driving to wall E";
-            }
-          } else if (smallFilter_.update(smallLeft(kLeftPillarMinCm, kLeftPillarMaxCm), in.nowMs) &&
-                     stepM_ - lastLeftPillarM_ >= kPillarMinGapM) {
-            lastLeftPillarM_ = stepM_;
-            const int cm = sideMinCm(270, kSmallFanDeg, kLeftPillarMinCm, kLeftPillarMaxCm);
-            const float errCm = cm - (float)kLeftPillarCm;     // + = too far right of the line
-            if (cm > 0 && fabsf(errCm) >= kLeftPillarDeadCm) {
-              const float fixM = min(fabsf(errCm) / 100.0f, kLeftPillarMaxFixM);
-              fixUntilM_ = stepM_ + fixM / sinf(kLeftPillarFixDeg * DEG_TO_RAD);
-              targetHeading_ = wrap360(startHeading_ + (errCm > 0 ? -kLeftPillarFixDeg : kLeftPillarFixDeg));
-              headingBadSinceMs_ = in.nowMs;   // aiming off the line on purpose
-              note_ = errCm > 0 ? "Pillar: going back left" : "Pillar: going back right";
-            }
-          }
-        }
 
         if (endWallFilter_.update(stepM_ >= kToEndMinM && frontWallClose(), in.nowMs)) {
           ++walls_;                      // wall E counts as wall 3
@@ -1232,8 +1204,6 @@ class Route {
     note_ = "Driving";
     settleHeading_ = -1000;
     lastWallM_ = 0;
-    lastLeftPillarM_ = -99;
-    fixUntilM_ = -1;
     pillarFilter_.reset(nowMs);
     wallFilter_.reset(nowMs);
     panelFilter_.reset(nowMs);
@@ -1319,8 +1289,6 @@ class Route {
   float pitchDeg_ = 0;       // newest IMU pitch, kept only so the CSV can show it
   float stepM_ = 0, totalM_ = 0;
   float lastPillarM_ = 0;   // where the last pillar was counted, in metres of step 2
-  float lastLeftPillarM_ = -99;   // step 4: where the last left pillar was measured
-  float fixUntilM_ = -1;         // step 4: drive the sideways correction until here
   float lastWallM_ = 0;     // where the wall we follow was last seen, in metres of this step (12, 22)
   float foundAtM_ = -1;     // step 6: where the pillar was seen, -1 = not yet
   int found_ = 0;           // things found in this step: bench legs (13), pillars (21), wall G (22)

@@ -118,12 +118,14 @@ String WEBpage::statusJson() {
   snprintf(json, sizeof(json),
            "{\"running\":%d,\"blocked\":%d,\"logging\":%d,\"roverOk\":%d,\"imuOk\":%d,\"lidarOk\":%d,"   // line 62
            "\"stepNumber\":%d,\"group\":%d,\"step\":\"%s\",\"note\":\"%s\",\"left\":%.2f,\"right\":%.2f,"
+           "\"pitchDeg\":%.1f,\"rollDeg\":%.1f,"
            "\"distanceM\":%.2f,\"voltage\":%.1f,\"pillars\":%d,\"walls\":%d,\"panels\":%d,"
            "\"headingDeg\":%.1f,\"targetDeg\":%.1f,\"frontCm\":%d,\"rightCm\":%d,"
            "\"backCm\":%d,\"leftCm\":%d,"
            "\"newWay\":%d,\"gpsOn\":%d,\"gpsFix\":%d,\"satellites\":%d,\"fixQuality\":%d,"
            "\"latDeg\":%.7f,\"lonDeg\":%.7f,\"clock\":\"%s\",\"freeKb\":%d}",
            s.running, s.blocked, s.logging, s.roverOk, s.imuOk, s.lidarOk, s.stepNumber, s.group, s.step, s.note,   // line 67
+           s.pitchDeg, s.rollDeg,
            s.left, s.right, s.distanceM, s.voltage, s.pillars, s.walls, s.panels,
            s.headingDeg, s.targetDeg, s.frontCm, s.rightCm, s.backCm, s.leftCm,
            s.newWay, s.gpsOn, s.gpsFix, s.satellites, s.fixQuality, s.latDeg, s.lonDeg, s.clock,
