@@ -26,6 +26,12 @@ constexpr int kLastStep = 21;              // the whole route; a test group can 
 constexpr float kDriveSpeed = 0.30f;    // was 0.30f: the weak left side needs more power
 constexpr float kRightTrim  = 1.0f;    // 0.18f; was 0.20f: outdoors it pulls left
 constexpr float kRampPerSec = 0.20f;    //0.3 was 0.20f: start and stop still take 1.5 s
+// No step cuts the power to 0 any more: every stop is this ramp. How far the rover rolls while
+// it brakes:
+//     roll = 0.5 x kRealSpeedMps x kDriveSpeed / kRampPerSec
+// With 0.27 m/s that is 20 cm, and your measured speed is nearer 0.35, which makes it 26 cm.
+// So 25 cm is added to every "stop when this close" number below. If you change kRampPerSec or
+// kRealSpeedMps, work the roll out again and move those numbers with it.
 constexpr float kRealSpeedMps = 0.27f;          // MEASURE: real speed at kDriveSpeed
 constexpr uint32_t kPauseMs = 1000;             // stop time between two steps
 
@@ -177,6 +183,12 @@ constexpr uint32_t kClearMs = 1000;             // front must stay clear this lo
 // at this rate instead of being cut off, so the gearbox gets no hard kick. 1.0 = 0.5 to 0
 // in half a second. Smaller = softer but it rolls further.
 constexpr float kEStopRampPerSec = 1.0f;        // wheel command per second while braking
+// The three safety stops used to empty the wheels in ONE loop: picked up off the ground, STOP
+// pressed a second time, and an obstacle inside kObstacleHardStopCm. They ramp as well now,
+// just much faster. At 4.0 a full 0.30 comes down over two 50 ms loops and rolls about 1 cm,
+// so the 12 cm hard-stop margin is still there and the gearbox gets no kick.
+// Raise it towards a cut, lower it for a gentler stop that rolls further.
+constexpr float kEStopHardPerSec = 4.0f;
 // Picked up off the ground: leaning more than this in pitch or roll. On the ground the
 // rover stays inside a few degrees, and the ramp measured 8, so 25 is well clear.
 constexpr float kLiftedDeg = 25.0f;
@@ -215,7 +227,8 @@ constexpr int kPillarsNeeded = 4;
 constexpr int kWallsNeeded = 2;
 
 // End of the first route: wall E in front, no panel needed
-constexpr int kEndWallStopCm = 150;             // stop when wall E is this close to the rover front.
+constexpr int kEndWallStopCm = 175;             // was 150: +25 for the soft stop roll.
+                                                // Stop when wall E is this close to the rover front.
                                                 // Step 6 then drives beside it at this distance, but
                                                 // the curve in step 5 carries the rover closer: MEASURE
                                                 // left_cm at the start of step 6 and correct this.
@@ -349,7 +362,8 @@ constexpr int kNewWayStopCm = 210;              // stop this far in front of the
 constexpr float kNewWayMaxM = 20.0f;            // safety: the wall must come before this
 
 // Step 16: wall G in front, then stop
-constexpr int kGStopCm = 210;                   // your measure: 180-190; it stops about 20 cm closer than this
+constexpr int kGStopCm = 235;                   // was 210: +25 for the soft stop roll.
+                                                // Your measure: 180-190; it stops closer than this
 constexpr float kToGMaxM = 30.0f;               // safety
 
 // Step 18: along wall K on the left, count two pillars on the right
@@ -374,7 +388,8 @@ constexpr float kAfterKWallM = 2.30f;           // stop this far after the end o
 constexpr float kPastKMaxM = 15.0f;             // safety
 
 // Step 21: the last pillar in front, then stop: mission finished
-constexpr int kLastPillarStopCm = 55;           // your measure: about 30 from the rover front = 45 on the page;
+constexpr int kLastPillarStopCm = 80;           // was 55: +25 for the soft stop roll.
+                                                // Your measure: about 30 from the rover front = 45 on the page;
                                                 // it stops about 10 cm closer than this
 constexpr float kLastPillarMaxM = 15.0f;        // safety
 
@@ -407,6 +422,9 @@ static_assert(kTurnSpeed <= 0.50f, "0.50 is the most the rover accepts");
 static_assert(kTurnDiff > 0.0f, "with no difference the rover drives straight and never turns");
 static_assert(kTurnDiff <= kTurnSpeed, "the inner side must stay forward: kTurnDiff cannot pass kTurnSpeed");
 static_assert(kEStopRampPerSec > kRampPerSec, "the emergency stop must brake faster than the normal stop");
+static_assert(kEStopHardPerSec > kEStopRampPerSec, "the safety stop must brake faster than the normal emergency stop");
+static_assert(kEndWallStopCm > kObstacleStopCm + kLidarToFrontCm, "wall E: the obstacle stop would come first");
+static_assert(kGStopCm > kObstacleStopCm + kLidarToFrontCm, "wall G: the obstacle stop would come first");
 static_assert(kObstacleHardStopCm < kObstacleStopCm, "the hard stop must be closer than the normal obstacle stop");
 static_assert(kStartPanelMinCm < kStartPanelMaxCm, "the panel band is the wrong way round");
 static_assert(kPanelLeadM > 0.0f, "the lead drive must move the rover, or it measures nothing new");

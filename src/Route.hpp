@@ -140,7 +140,7 @@ class Route {
     lastMs_ = in.nowMs;
 
     if (step_ == IDLE || step_ == DONE || step_ == FAULT) {
-      eStop(dt, hardStop_);   // STOP, a fault or the end: brake, do not cut the power
+      eStop(dt, hardStop_);   // STOP, a fault or the end: always a ramp, never a cut
       return;
     }
     if (liftedOffGround(in, dt)) return;   // in somebody's hands: wait, keep the step as it is
@@ -199,7 +199,7 @@ class Route {
             break;
 
           default: {                                     // P_LOOK: stand still and decide
-            speed_ = left_ = right_ = 0;
+            brake(kEStopRampPerSec * dt);   // normally already 0; never a cut if it is not
 
             if (found_ > kStartMaxTurns) { fail("Wall never came to the left"); break; }
 
@@ -366,8 +366,7 @@ class Route {
 
         if (endWallFilter_.update(stepM_ >= kToEndMinM && frontWallClose(), in.nowMs)) {
           ++walls_;                      // wall E counts as wall 3
-          speed_ = left_ = right_ = 0;   // stop at once, the wall is close
-          finishStep(in.nowMs);
+          finishStep(in.nowMs);          // the pause brakes it down: kEndWallStopCm pays for the roll
         } else if (stepM_ >= kToEndMaxM) {
           fail("Wall E not found");
         }
@@ -519,7 +518,9 @@ class Route {
       case CROSS_RAMP:   // 12: straight beside the wall of I, stand still, then on to the small pillar
         switch (phase_) {
           case P_SETTLE:   // the gyro settles best when the rover does not move
-            speed_ = left_ = right_ = 0;
+            // Brake it down instead of cutting the power. The settle time only starts once the
+            // wheels are at 0, or the IMU would be settling while the rover is still rolling.
+            if (!brake(kEStopRampPerSec * dt)) { phaseMs_ = in.nowMs; break; }
             if (in.nowMs - phaseMs_ < kSettleMs) break;
             // The rover did not move here, so any heading change is the IMU settling. It is added to
             // the wall of I measurement, which was taken while driving beside it.
@@ -589,8 +590,7 @@ class Route {
       case DRIVE_TO_G:   // 16: wall G in front, then stop
         driveStraight(in, dt);
         if (endWallFilter_.update(wallFront(kGStopCm), in.nowMs)) {
-          speed_ = left_ = right_ = 0;   // stop at once
-          finishStep(in.nowMs);
+          finishStep(in.nowMs);          // the pause brakes it down: kGStopCm pays for the roll
         } else if (stepM_ >= kToGMaxM) {
           fail("Wall G not found");
         }
@@ -627,8 +627,7 @@ class Route {
       case TO_LAST_PILLAR:   // 21: the last pillar in front, then stop: mission finished
         driveStraight(in, dt);
         if (smallFilter_.update(somethingFront(kLastPillarStopCm, kPillarFrontDeg), in.nowMs)) {
-          speed_ = left_ = right_ = 0;   // stop at once, it is close
-          finishStep(in.nowMs);
+          finishStep(in.nowMs);          // the pause brakes it down: kLastPillarStopCm pays for the roll
         } else if (stepM_ >= kLastPillarMaxM) {
           fail("Last pillar not found");
         }
@@ -950,7 +949,7 @@ class Route {
     if (!lifted_) return false;
 
     note_ = "Lifted: put me down";
-    eStop(dt, true);                          // the wheels must not spin in the air
+    eStop(dt, true);                          // the wheels must not spin in the air: fastest ramp
     const uint32_t held = lroundf(dt * 1000);   // this turn of the loop did not happen for the step
     stepStartMs_ += held;
     turnStartMs_ += held;
@@ -978,7 +977,13 @@ class Route {
 
   // The emergency stop: STOP pressed, a fault, or something in the way. Slower and gentler
   // than the end of a turn. hard = true cuts the power at once, when there is no room to roll.
-  bool eStop(float dt, bool hard) { return brake(hard ? 1000.0f : kEStopRampPerSec * dt); }
+  // Two rates, and BOTH are ramps: nothing in the project empties the wheels in one loop any
+  // more. hard = the three safety stops (lifted off the ground, STOP pressed again, an obstacle
+  // with no room left to roll). kEStopHardPerSec takes two loops instead of one and rolls about
+  // 1 cm, which is as close to instant as a ramp can be.
+  bool eStop(float dt, bool hard) {
+    return brake((hard ? kEStopHardPerSec : kEStopRampPerSec) * dt);
+  }
 
   // Something in the way: brake to a stop and wait until the way is free for kClearMs.
   // Closer than kObstacleHardStopCm there is no room to roll, so the power is cut at once.
@@ -1188,7 +1193,9 @@ class Route {
     stepEnded_ = true;
   }
 
-  // Slows to zero, waits kPauseMs, then starts the next step.
+  // Slows to zero, waits kPauseMs, then starts the next step. EVERY step that ends by itself
+  // stops here, at kRampPerSec, so no step ever cuts the power: that is 1.5 s and about 25 cm
+  // of roll from full speed. The stop distances in Settings.hpp all have that 25 cm added.
   void pause(uint32_t nowMs, float dt) {
     speed_ = max(speed_ - kRampPerSec * dt, 0.0f);
     left_ = speed_;
